@@ -433,60 +433,6 @@ describe("the Herdr pane", () => {
 		await page.user.click(esc);
 		await waitFor(() => assert.deepEqual(posts, [{ pane: "w1:p2", keys: ["esc"] }]), WAIT);
 	});
-	it("filters local slash actions, opens find by keyboard and leaves literal paths alone", async () => {
-		const { page, posts } = await herdrPage();
-		const input = () =>
-			page.screen.getByRole("textbox", { name: "Type a command or message" }) as HTMLTextAreaElement;
-		await page.user.type(input(), "/fi");
-		assert.ok(page.screen.getByRole("option", { name: /\/find/ }));
-		await page.user.keyboard("{ArrowDown}{Enter}");
-		assert.equal(input().value, "");
-		assert.equal(document.activeElement?.getAttribute("aria-label"), "Find in output");
-		assert.deepEqual(posts, []);
-		await page.user.keyboard("{Escape}");
-		await page.user.type(input(), "/usr/bin/env");
-		assert.equal(page.screen.queryByRole("listbox"), null);
-		await page.user.keyboard("{Enter}");
-		await waitFor(() => assert.deepEqual(posts, [{ pane: "w1:p2", text: "/usr/bin/env", keys: ["enter"] }]), WAIT);
-	});
-	it("completes a Pi CLI command into a draft, preserves raw slash commands and opens native suggestions without Enter", async () => {
-		const { page, posts } = await herdrPage();
-		await selectPane(page, "w1:p1");
-		const input = () =>
-			page.screen.getByRole("textbox", { name: "Type a command or message" }) as HTMLTextAreaElement;
-		await page.user.type(input(), "/mo");
-		assert.ok(page.screen.getByRole("option", { name: /\/model/ }));
-		await page.user.keyboard("{Tab}");
-		assert.equal(input().value, "/model");
-		assert.deepEqual(posts, []);
-		await page.user.keyboard("{Enter}");
-		await waitFor(() => assert.equal(input().value, ""), WAIT);
-		await page.user.type(input(), "/session");
-		await page.user.keyboard("{Enter}");
-		await waitFor(() => assert.equal(input().value, ""), WAIT);
-		await page.user.click(page.screen.getByRole("button", { name: "Slash commands" }));
-		await page.user.click(page.screen.getByRole("button", { name: "Type / directly in the terminal" }));
-		await waitFor(
-			() =>
-				assert.deepEqual(posts, [
-					{ pane: "w1:p1", text: "/model", keys: ["enter"] },
-					{ pane: "w1:p1", text: "/session", keys: ["enter"] },
-					{ pane: "w1:p1", text: "/" },
-				]),
-			WAIT,
-		);
-		assert.equal(document.activeElement?.getAttribute("aria-label"), "Direct input");
-	});
-	it("leaves an existing draft in place when using the slash button to open an action", async () => {
-		const { page, posts } = await herdrPage();
-		const input = page.screen.getByRole("textbox", { name: "Type a command or message" }) as HTMLTextAreaElement;
-		await page.user.type(input, "echo hello");
-		await page.user.click(page.screen.getByRole("button", { name: "Slash commands" }));
-		await page.user.click(page.screen.getByRole("option", { name: /\/quote/ }));
-		assert.equal(input.value, "echo hello");
-		assert.deepEqual(posts, []);
-		assert.ok(page.screen.getByRole("button", { name: "Add to draft" }));
-	});
 });
 
 function FilesProbe({ workspace, local }: { workspace: string; local: boolean }) {

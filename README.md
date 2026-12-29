@@ -4,8 +4,6 @@
 
 在 Pi Roam 对话输入框下方点终端图标，Herdr 首次默认在右侧打开。用 **＋ → 新建会话 Shell** 创建一个你和当前会话的 Agent 都能按名字使用的终端。点琥珀色计数跳到等待输入的 Agent，再点返回箭头回到原窗格。选中报错后点 **引用选中内容**，确认后才会插入对话草稿。网页操作仅限 Pi 所有者。
 
-在底部输入 `/`，用 ↑ ↓ 选中后按 Enter，或按 Tab 选择第一项。`/find` 查找输出，`/quote` 引用到对话，`/next` 跳到等待输入的 Agent。在 Pi 窗格中选 `/model` 等命令只会补全草稿。点 **直接向终端输入 /** 可调用终端应用自己的补全菜单。
-
 <img src="docs/right.png" width="364" alt="Right-side Herdr panel with a quick switch to a waiting agent"> <img src="docs/quote.png" width="364" alt="Review terminal output before inserting it into the Pi conversation draft">
 
 ## Install
@@ -38,19 +36,9 @@ Press the Herdr icon in the conversation composer, run **Open Herdr** in the com
 - **Quote in Pi.** Select output or click the chat bubble for the last 24 displayed lines. Check and edit the preview before adding it to the matching conversation draft. The preview keeps at most the last 12,000 characters. You decide when to send. The action appears with a single matching Pi composer mounted in this area.
 - **Inspect files.** For local Herdr with access to This device, click the folder in the status row or use the file icon when output includes paths such as `src/main.ts:14:9`. Pi Files can reveal the line when its link provider is available on that machine. The fallback opens the file. Remote Herdr targets skip local file links.
 - **Type directly.** Click or tap the screen. Arrow keys, Esc, Tab, Enter and Ctrl combinations go to the pane. Shift+Tab leaves it. Select output to copy it. The keyboard button toggles extra keys.
-- **Compose and review.** The bottom field keeps a separate draft per terminal while the panel stays mounted. Shift+Enter adds a line. Enter or the send button submits. Uncheck **Add Enter** to switch from **Send** to **Insert**. A multiline paste on the screen opens in the draft for review. Embedded newlines are still sent as part of the text.
+- **Compose and review.** The bottom field keeps a separate draft per terminal while the panel stays mounted. Shift+Enter adds a line. Enter or the send button submits. Toggle ↵ off to omit the extra Enter. A multiline paste on the screen opens in the draft for review. Embedded newlines are still sent as part of the text.
 - **Read output.** Scroll up to pause updates, then choose **Jump to latest**. **History** and **Find in output** read up to 500 recent lines. Use **More actions** to copy plain text. **Appearance** controls wrapping, font size and light or dark colors. The default follows Pi. View settings and per-session pins are kept in this browser tab’s session storage. Terminal drafts stay in memory.
 - **Recover.** If delivery fails, inspect the pane before resuming. The plugin drops unsent keystrokes, including a queued Enter. Other clients can still change the command line.
-
-### Slash commands
-
-Type `/` at the start of the draft or press **/ Actions**. Search by name or translated description. Click an item, use Tab for the first match, or press ↑ ↓ then Enter. Escape dismisses suggestions. Pressing Enter with no suggestion selected sends the text as written, including absolute paths and custom slash commands.
-
-- **Herdr actions** include `/find`, `/switch`, `/quote`, `/next`, `/back`, `/folder`, `/history`, `/keys` and `/create` when available. Open **/ Actions** with a draft already in progress to use an action without losing the draft.
-- **Pi CLI** suggestions appear in panes identified as `pi`. Picking `/model`, `/thinking`, `/session` or another suggestion fills the draft for review. Press **Send** when ready.
-- **Type / directly in the terminal** sends a single `/` and focuses the terminal. The program receives no Enter. Use this for the running agent’s own extensions and completions. Typing directly on the screen always goes to the underlying program.
-
-<img src="docs/slash.png" width="364" alt="Filtered commands and panel actions"> <img src="docs/pi-cli.png" width="364" alt="Pi CLI draft completions in the Chinese interface">
 
 With the pane active, search the command palette for **Herdr** to switch panes, find output, create or split, jump to a waiting agent, or review a quote. Commands appear when their targets are available.
 
