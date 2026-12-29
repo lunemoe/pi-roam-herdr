@@ -24,3 +24,18 @@ export const LIST_TOOL = agentTool(HerdrToolsKind.name, "list");
 
 /** `zero__herdr__tools__close`: close a shell's Herdr pane. */
 export const CLOSE_TOOL = agentTool(HerdrToolsKind.name, "close");
+
+/** `zero__herdr__tools__tree`: inspect the whole Herdr session. */
+export const TREE_TOOL = agentTool(HerdrToolsKind.name, "tree");
+
+/** `zero__herdr__tools__peek`: read another agent's or pane's screen. */
+export const PEEK_TOOL = agentTool(HerdrToolsKind.name, "peek");
+
+/** `zero__herdr__tools__prompt`: submit a prompt to an agent in Herdr. */
+export const PROMPT_TOOL = agentTool(HerdrToolsKind.name, "prompt");
+
+/** `zero__herdr__tools__wait`: wait for an agent to reach a state. */
+export const WAIT_TOOL = agentTool(HerdrToolsKind.name, "wait");
+
+/** `zero__herdr__tools__focus`: focus a workspace or agent in Herdr. */
+export const FOCUS_TOOL = agentTool(HerdrToolsKind.name, "focus");

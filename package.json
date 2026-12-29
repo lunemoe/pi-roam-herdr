@@ -1,6 +1,6 @@
 {
 	"name": "zero-herdr",
-	"version": "0.3.0",
+	"version": "0.4.0",
 	"description": "See and drive Herdr workspaces, panes and agents from Pi Roam, and keep persistent shells in Herdr panes.",
 	"keywords": [
 		"pi-roam-plugin"

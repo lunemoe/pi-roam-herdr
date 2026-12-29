@@ -15,7 +15,6 @@ import {
 import { memo, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { parseAnsi } from "./ansi.ts";
 import { DirectInput } from "./direct-input.tsx";
-import type { HerdrPane } from "./herdr-cli.ts";
 import { IconButton } from "./icon-button.tsx";
 import { inputQueue } from "./input-queue.ts";
 import { messages } from "./messages.ts";
@@ -25,6 +24,7 @@ import s from "./panel.module.css";
 import { INPUT_PATH, PANE_PATH } from "./paths.ts";
 import type { useHerdrFiles } from "./pi-files.tsx";
 import { quoteText } from "./preferences.ts";
+import type { HerdrPane } from "./types.ts";
 import { useLive } from "./use-live.ts";
 import { postJson, usePoll } from "./use-poll.ts";
 
@@ -162,7 +162,8 @@ export function Terminal({
 	const [queue] = useState(() =>
 		inputQueue(
 			async (input) => {
-				await postJson(INPUT_PATH, { pane: id, ...input });
+				if (!pane.terminal_id) throw new Error(t("identityRequired"));
+				await postJson(INPUT_PATH, { pane: id, terminal: pane.terminal_id, ...input });
 				refresh.current();
 			},
 			(err) => {

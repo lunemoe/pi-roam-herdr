@@ -8,6 +8,7 @@ import {
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from "react";
+import { useHerdrPresence } from "./alerts.ts";
 import { HerdrPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import s from "./panel.module.css";
@@ -70,16 +71,25 @@ export function ComposerHerdr(props: ComposerButtonProps) {
 			notify();
 		};
 	}, [key, props]);
+	const presence = useHerdrPresence();
 	if (!key || !side) return null;
+	const blocked = presence.blocked.length;
+	const title = blocked ? `${t("openHerdr")} · ${t("attention")} ${blocked}` : t("openHerdr");
 	return (
 		<button
 			type="button"
 			className={s.chatLaunch}
-			title={t("openHerdr")}
+			title={title}
 			aria-label={t("openHerdr")}
+			data-herdr-attention={blocked || undefined}
 			onClick={() => side.open(HerdrPane)}
 		>
 			<HerdrMark />
+			{blocked > 0 && (
+				<span className={s.chatBadge} aria-hidden="true">
+					{blocked}
+				</span>
+			)}
 		</button>
 	);
 }

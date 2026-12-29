@@ -1,4 +1,5 @@
-import { herdr } from "./herdr-cli.ts";
+import { herdr, herdrSnapshot } from "./herdr-cli.ts";
+import { freshPane } from "./manage.ts";
 
 export const PANE_ID = /^w\d+:p\d+$/;
 export const WORKSPACE_ID = /^w\d+$/;
@@ -41,6 +42,13 @@ export function serialByKey() {
 	};
 }
 const write = serialByKey();
+/** Page input names the exact terminal it saw. Agent tools keep the snapshot-checked path below. */
+export async function sendPageInput(input: PaneInput, terminal: string) {
+	const snapshot = await herdrSnapshot(10_000);
+	if (!freshPane(snapshot, input.pane, terminal))
+		throw new Error(`stale pane: ${input.pane} is not open with that terminal`);
+	return sendPaneInput(input);
+}
 export async function sendPaneInput(input: PaneInput) {
 	if (!validInput(input)) throw new Error("Invalid Herdr pane input");
 	const { pane, text, keys } = input;

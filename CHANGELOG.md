@@ -1,3 +1,18 @@
+## [0.4.0]
+
+### Added
+
+- Store Herdr appearance (theme, text size, wrapping) and per-session pinned panes as Pi Roam personal preferences. Register one native Herdr row in Pi's Preferences with theme, size and wrapping controls. Pins keep the stable terminal ID and their display name.
+- Show the number of blocked Herdr agents on the Pi composer button while it is mounted. The shared attention poll pauses in hidden documents and clears when no consumer remains.
+- Render all twelve Herdr tools as transcript cards. `peek`, `prompt`, `wait`, `focus` and `tree` now show readable lines and results; `prompt`, `wait` and `focus` appear as standalone rows with a stable-terminal link to the target pane when known.
+- Resolve an agent name through a fresh Herdr snapshot before `peek`, `prompt`, `wait` or `focus`, then address the pane ID. Cards keep only the terminal ID, pane ID and agent name.
+
+### Changed
+
+- Require the stable terminal ID on page input and split creation. The server checks a fresh snapshot before sending any text, key or split command, and refuses a stale or replaced terminal. A pane without a stable ID cannot accept page input until selected again.
+- Warn specifically when closing a named session shell: the shell stops and disappears from the agent tools' live list.
+- Retire the browser-session `/` action menu. The composer is again a direct terminal draft with a draft toggle and send button; typing `/` and running Pi commands inside the terminal pass through unchanged.
+
 ## [0.3.0]
 
 ### Added

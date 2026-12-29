@@ -15,11 +15,14 @@ import {
 	ViewAgendaIcon,
 } from "@earendil-works/pi-roam/v1/web";
 import { useLayoutEffect, useRef, useState } from "react";
-import type { HerdrPane, HerdrSnapshot } from "./herdr-cli.ts";
 import { messages } from "./messages.ts";
 import { paneName } from "./navigation.ts";
+
+const TOKEN_SHELL = "pi_roam_shell";
+
 import s from "./panel.module.css";
 import { type Appearance, defaults } from "./preferences.ts";
+import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 type Page = "main" | "rename" | "move" | "resize" | "closePane" | "appearance" | "useClient";
 type Props = {
@@ -70,6 +73,7 @@ export function PaneActions({
 		menu.current?.querySelector<HTMLElement>(page === "rename" ? "input" : "button")?.focus();
 	}, [page]);
 	const { size, wrap, theme } = view;
+	const namedShell = pane.tokens?.[TOKEN_SHELL];
 	return (
 		<div className={s.pop} data-pop="" ref={menu}>
 			{page !== "main" && (
@@ -181,7 +185,7 @@ export function PaneActions({
 						</button>
 					</div>
 					<hr />
-					<button type="button" onClick={() => update({ ...defaults, hide: view.hide })}>
+					<button type="button" onClick={() => update({ ...defaults })}>
 						{t("resetView")}
 					</button>
 				</>
@@ -286,6 +290,7 @@ export function PaneActions({
 					<strong>
 						{paneName(pane)} · {pane.pane_id}
 					</strong>
+					{namedShell && <span className={s.shellWarn}>{t("closeShellWarn", namedShell)}</span>}
 					<span>{t("closeWarn")}</span>
 					<div>
 						<button type="button" onClick={dismiss}>

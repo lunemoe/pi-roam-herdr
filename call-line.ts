@@ -1,25 +1,37 @@
-// What a Herdr shell tool's card reads from a call: its short line ("run build: npm test") and the shell it used.
-// Both are a model's or a stored result's data: checked before they are read.
-
+// What a Herdr tool's card reads: shell links, target agent/pane links and short lines of the calls.
 import { checkValue, type JsonObject, type JsonValue, obj, type Static, str } from "@earendil-works/pi-roam/v1";
 import type { CardArgs } from "@earendil-works/pi-roam/v1/web/transcript";
-import { CAPTURE_TOOL, CLOSE_TOOL, LIST_TOOL, OPEN_TOOL, READ_TOOL, RUN_TOOL, SEND_TOOL } from "./tool-names.ts";
+import {
+	CAPTURE_TOOL,
+	CLOSE_TOOL,
+	FOCUS_TOOL,
+	LIST_TOOL,
+	OPEN_TOOL,
+	PEEK_TOOL,
+	PROMPT_TOOL,
+	READ_TOOL,
+	RUN_TOOL,
+	SEND_TOOL,
+	TREE_TOOL,
+	WAIT_TOOL,
+} from "./tool-names.ts";
 
-/**
- * The shell a call used: its link target (the stable terminal id, or the pane id when Herdr gave none), its pane id and
- * its shell name. What the open, run, send, read and capture tools keep as a script's call's subject (and a call's
- * details), so its card links to the pane also after the script settled.
- */
+/** The shell a call used: its link target (the stable terminal id, or the pane id), pane id and shell name. */
 export const HerdrSubject = obj({
 	terminal: str({ min: 1, max: 128 }),
 	pane: str({ min: 1, max: 128 }),
 	shell: str({ min: 1, max: 32 }),
 });
-
-/** The shell a call used (see `HerdrSubject`). */
 export type HerdrSubject = Static<typeof HerdrSubject>;
 
-/** The details a shell tool keeps for its card: the stable terminal id, falling back to the pane id. */
+/** A collaboration call's target: stable terminal when known, pane id and agent name. No title or tokens are stored. */
+export const HerdrTarget = obj({
+	terminal: str({ min: 1, max: 128 }),
+	pane: str({ min: 1, max: 128 }),
+	agent: str({ max: 64 }),
+});
+export type HerdrTarget = Static<typeof HerdrTarget>;
+
 export function herdrDetails(
 	pane: { readonly pane_id: string; readonly terminal_id?: string },
 	shell: string,
@@ -27,10 +39,14 @@ export function herdrDetails(
 	return { terminal: pane.terminal_id || pane.pane_id, pane: pane.pane_id, shell };
 }
 
-/** A call's line from its arguments. */
-export type LineOf = (args: JsonObject) => string;
+export function herdrTarget(
+	pane: { readonly pane_id: string; readonly terminal_id?: string },
+	agent?: string,
+): HerdrTarget {
+	return { terminal: pane.terminal_id || pane.pane_id, pane: pane.pane_id, agent: agent ?? "" };
+}
 
-/** Each shell tool's line, by its name. */
+export type LineOf = (args: JsonObject) => string;
 export const CALL_LINES = {
 	[OPEN_TOOL]: (args) => `open${prefixed(" ", args.name)}${prefixed(": ", args.cwd)}`,
 	[RUN_TOOL]: (args) => `run ${shellOf(args)}${prefixed(": ", args.command)}`,
@@ -39,43 +55,47 @@ export const CALL_LINES = {
 	[CAPTURE_TOOL]: (args) => `capture ${shellOf(args)}`,
 	[LIST_TOOL]: () => "list",
 	[CLOSE_TOOL]: (args) => `close ${shellOf(args)}`,
+	[TREE_TOOL]: () => "tree",
+	[PEEK_TOOL]: (args) => `peek ${targetOf(args)}`,
+	[PROMPT_TOOL]: (args) => `prompt ${targetOf(args)}${prefixed(": ", args.text)}`,
+	[WAIT_TOOL]: (args) => `wait ${targetOf(args)}${prefixed(" → ", args.until)}`,
+	[FOCUS_TOOL]: (args) => `focus ${targetOf(args, "workspace")}`,
 } as const satisfies Record<string, LineOf>;
 
-/** A call's line: from its arguments when whole, or when a cut left them whole JSON; else as with none. */
 export function callLine(line: LineOf, args: CardArgs): string {
 	return line(args.kind === "object" ? args.value : (parsedCut(args.text) ?? {}));
 }
 
-/**
- * The shell a call's details or subject name (a stored result's or a model's data: checked against `HerdrSubject`), if
- * they name one.
- */
 export function usedHerdr(value: JsonValue | undefined): HerdrSubject | undefined {
 	return checkValue(HerdrSubject, value) === undefined ? (value as HerdrSubject) : undefined;
 }
 
-/** A cut argument text as an object, when the cut left it whole JSON. */
+export function usedHerdrTarget(value: JsonValue | undefined): HerdrTarget | undefined {
+	return checkValue(HerdrTarget, value) === undefined ? (value as HerdrTarget) : undefined;
+}
+
 function parsedCut(text: string): JsonObject | undefined {
 	try {
 		const value: unknown = JSON.parse(text);
-		// Parsed JSON: an object is a `JsonObject`.
 		return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as JsonObject) : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
-/** `value` after `prefix` when it is text, else nothing. */
 function prefixed(prefix: string, value: JsonValue | undefined): string {
 	return typeof value === "string" ? `${prefix}${value}` : "";
 }
 
-/** The shell a call names, as written; `?` when the arguments don't say. */
 function shellOf(args: JsonObject): string {
 	return typeof args.shell === "string" && args.shell !== "" ? args.shell : "?";
 }
 
-/** Send's text and keys, space separated; a text with a space or a quote, or an empty one, quoted so its bounds show. */
+function targetOf(args: JsonObject, fallback = "agent"): string {
+	const value = args.target ?? args.agent ?? args.workspace;
+	return typeof value === "string" && value !== "" ? value : fallback;
+}
+
 function sentOf(args: JsonObject): string {
 	const parts: string[] = [];
 	if (typeof args.text === "string" && args.text !== "") parts.push(quoted(args.text));
@@ -85,7 +105,6 @@ function sentOf(args: JsonObject): string {
 	return parts.join(" ");
 }
 
-/** Text quoted when it has whitespace or a quote, so its bounds show. */
 function quoted(text: string): string {
 	return /[\s"]/.test(text) ? JSON.stringify(text) : text;
 }

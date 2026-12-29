@@ -1,5 +1,5 @@
 import type { RouteShape } from "@earendil-works/pi-roam/v1/web";
-import type { HerdrPane, HerdrSnapshot } from "./herdr-cli.ts";
+import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 // A terminal ID survives a move to another workspace. Only current pane IDs go to Herdr.
 export const paneKey = (pane: HerdrPane) => pane.terminal_id || pane.pane_id;

@@ -134,7 +134,7 @@ async function calls(): Promise<string[][]> {
 const routes = [
 	{ method: "GET", path: STATE_PATH },
 	{ method: "GET", path: `${PANE_PATH}?pane=w1:p1` },
-	{ method: "POST", path: INPUT_PATH, body: JSON.stringify({ pane: "w1:p1", text: "x" }) },
+	{ method: "POST", path: INPUT_PATH, body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", text: "x" }) },
 	{ method: "POST", path: CREATE_PATH, body: JSON.stringify({ kind: "workspace" }) },
 	{ method: "POST", path: FOCUS_PATH, body: JSON.stringify({ workspace: "w1" }) },
 	{
@@ -192,9 +192,10 @@ it("creates workspaces, tabs and splits without focusing and answers the new pan
 			args: ["tab", "create", "--workspace", "w1", "--cwd", "/tmp", "--label", "T", "--no-focus"],
 		},
 		{
-			body: { kind: "split", pane: "w1:p1", direction: "down", cwd: "/tmp" },
+			body: { kind: "split", pane: "w1:p1", terminal: "term_1", direction: "down", cwd: "/tmp" },
 			pane: "w1:p2",
 			args: ["pane", "split", "w1:p1", "--direction", "down", "--cwd", "/tmp", "--no-focus"],
+			checks: 1,
 		},
 	];
 	for (const one of cases) {
@@ -202,7 +203,7 @@ it("creates workspaces, tabs and splits without focusing and answers the new pan
 		const response = await call(CREATE_PATH, { method: "POST", body: JSON.stringify(one.body) }, ownerToken);
 		assert.equal(response.status, 200);
 		assert.deepEqual(await response.json(), { ok: true, pane: one.pane });
-		assert.deepEqual(await calls(), [one.args]);
+		assert.deepEqual(await calls(), one.body.kind === "split" ? [["api", "snapshot"], one.args] : [one.args]);
 	}
 	const failed = await call(
 		CREATE_PATH,
@@ -230,20 +231,27 @@ it("focuses a tab while keeping workspace and agent focus", async () => {
 it("uses pane run for a line with Enter, and sends other text before ordered keys", async () => {
 	const line = await call(
 		INPUT_PATH,
-		{ method: "POST", body: JSON.stringify({ pane: "w1:p1", text: "echo hi", keys: ["enter"] }) },
+		{ method: "POST", body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", text: "echo hi", keys: ["enter"] }) },
 		ownerToken,
 	);
 	assert.equal(line.status, 200);
-	assert.deepEqual(await calls(), [["pane", "run", "w1:p1", "echo hi"]]);
+	assert.deepEqual(await calls(), [
+		["api", "snapshot"],
+		["pane", "run", "w1:p1", "echo hi"],
+	]);
 
 	await writeFile(log, "");
 	const mixed = await call(
 		INPUT_PATH,
-		{ method: "POST", body: JSON.stringify({ pane: "w1:p1", text: "abc", keys: ["tab", "left", "enter"] }) },
+		{
+			method: "POST",
+			body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", text: "abc", keys: ["tab", "left", "enter"] }),
+		},
 		ownerToken,
 	);
 	assert.equal(mixed.status, 200);
 	assert.deepEqual(await calls(), [
+		["api", "snapshot"],
 		["pane", "send-text", "w1:p1", "abc"],
 		["pane", "send-keys", "w1:p1", "tab", "left", "enter"],
 	]);
@@ -253,12 +261,21 @@ it("rejects malformed input, invalid pane or key, and text over 65536 UTF-8 byte
 	const bad: { path: string; init: RequestInit }[] = [
 		{ path: INPUT_PATH, init: { method: "POST", body: "{" } },
 		{ path: INPUT_PATH, init: { method: "POST", body: JSON.stringify({ pane: "bad pane", text: "x" }) } },
-		{ path: INPUT_PATH, init: { method: "POST", body: JSON.stringify({ pane: "w1:p1", keys: ["bad key"] }) } },
 		{
 			path: INPUT_PATH,
-			init: { method: "POST", body: JSON.stringify({ pane: "w1:p1", text: "é".repeat(32769) }) },
+			init: { method: "POST", body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", keys: ["bad key"] }) },
 		},
-		{ path: INPUT_PATH, init: { method: "POST", body: JSON.stringify({ pane: "w1:p1" }) } },
+		{
+			path: INPUT_PATH,
+			init: { method: "POST", body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", text: "é".repeat(32769) }) },
+		},
+		{ path: INPUT_PATH, init: { method: "POST", body: JSON.stringify({ pane: "w1:p1", terminal: "term_1" }) } },
+		{ path: INPUT_PATH, init: { method: "POST", body: JSON.stringify({ pane: "w1:p1", text: "x" }) } },
+		{ path: INPUT_PATH, init: { method: "POST", body: JSON.stringify({ pane: "w1:p1", terminal: "", text: "x" }) } },
+		{
+			path: INPUT_PATH,
+			init: { method: "POST", body: JSON.stringify({ pane: "w1:p1", terminal: "term_1\u0000", text: "x" }) },
+		},
 		{ path: `${PANE_PATH}?pane=bad`, init: {} },
 		{ path: FOCUS_PATH, init: { method: "POST", body: JSON.stringify({ workspace: "bad workspace" }) } },
 		{ path: FOCUS_PATH, init: { method: "POST", body: JSON.stringify({ tab: "w1" }) } },
@@ -270,11 +287,17 @@ it("rejects malformed input, invalid pane or key, and text over 65536 UTF-8 byte
 		{ path: CREATE_PATH, init: { method: "POST", body: JSON.stringify({ kind: "tab" }) } },
 		{
 			path: CREATE_PATH,
-			init: { method: "POST", body: JSON.stringify({ kind: "split", pane: "w1:p1", direction: "left" }) },
+			init: {
+				method: "POST",
+				body: JSON.stringify({ kind: "split", pane: "w1:p1", terminal: "term_1", direction: "left" }),
+			},
 		},
 		{
 			path: CREATE_PATH,
-			init: { method: "POST", body: JSON.stringify({ kind: "split", pane: "bad", direction: "right" }) },
+			init: {
+				method: "POST",
+				body: JSON.stringify({ kind: "split", pane: "bad", terminal: "term_1", direction: "right" }),
+			},
 		},
 	];
 	for (const one of bad) {
@@ -690,4 +713,20 @@ it("creates a named Pi session shell with both ownership tokens and validates th
 			"pi_roam_shell=build",
 		],
 	]);
+});
+
+it("refuses input and split creation after the terminal behind the pane ID is replaced", async () => {
+	for (const one of [
+		{ path: INPUT_PATH, body: { pane: "w1:p1", terminal: "term_replaced", text: "x" } },
+		{ path: INPUT_PATH, body: { pane: "w9:p9", terminal: "term_1", keys: ["enter"] } },
+		{ path: CREATE_PATH, body: { kind: "split", pane: "w1:p1", terminal: "term_replaced", direction: "right" } },
+	]) {
+		await writeFile(log, "");
+		const response = await call(one.path, { method: "POST", body: JSON.stringify(one.body) }, ownerToken);
+		assert.equal(response.status, 200);
+		const value = (await response.json()) as { ok: boolean; error?: string };
+		assert.equal(value.ok, false);
+		assert.match(value.error ?? "", /stale/i);
+		assert.deepEqual(await calls(), [["api", "snapshot"]]);
+	}
 });

@@ -1,6 +1,7 @@
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { type Command, command, useCommand } from "@earendil-works/pi-roam/v1/web";
 import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
+import { preferenceView } from "@earendil-works/pi-roam/v1/web/preferences";
 import {
 	composerPart,
 	SessionParts,
@@ -14,6 +15,8 @@ import { paneRoute } from "./navigation.ts";
 import { HerdrPaneView } from "./panel.tsx";
 import { ComposerHerdr, HerdrMark, HerdrTabName, paneCommands } from "./pi-chat.tsx";
 import { herdrPlugin } from "./plugin.ts";
+import { HerdrAppearance } from "./settings.ts";
+import { AppearancePicker } from "./settings-view.tsx";
 import { herdrToolCards } from "./tool-cards.tsx";
 
 /** Open Herdr: the Herdr pane in the session view around the focus. */
@@ -30,6 +33,12 @@ function HerdrCommands({ open }: SideCommandsProps<string | undefined>) {
 }
 
 export default defineFacet((_host, self) => {
+	preferenceView(self, {
+		preference: HerdrAppearance,
+		title: messages.message("settingsGroup"),
+		description: messages.message("settingsThemeHint"),
+		component: AppearancePicker,
+	});
 	self.contribute(SessionParts, [
 		sidePart({
 			token: HerdrPane,

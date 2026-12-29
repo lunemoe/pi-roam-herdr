@@ -13,11 +13,12 @@ import {
 import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
 import { callerKey, Http, type HttpResponse, OwnerAccess } from "@earendil-works/pi-roam/v1/server";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
+import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { errorText, herdr, herdrSnapshot } from "./herdr-cli.ts";
-import { manage, validManage } from "./manage.ts";
+import { freshPane, manage, validManage } from "./manage.ts";
 import {
 	CLOSE_BAD_REQUEST,
 	CLOSE_FORBIDDEN,
@@ -29,7 +30,7 @@ import {
 	SOCKET_OPEN,
 } from "./observer.ts";
 import { openShell } from "./open-shell.ts";
-import { PANE_ID, sendPaneInput, validAgent, validInput, WORKSPACE_ID } from "./pane-input.ts";
+import { PANE_ID, sendPageInput, validAgent, validInput, WORKSPACE_ID } from "./pane-input.ts";
 import {
 	ATTACH_PATH,
 	attachPath,
@@ -41,6 +42,7 @@ import {
 	STATE_PATH,
 } from "./paths.ts";
 import { herdrPlugin } from "./plugin.ts";
+import { HerdrAppearance, HerdrPins } from "./settings.ts";
 import { isShellName } from "./shell.ts";
 
 /** The Herdr tools' switches, a value per thing (`switchesValue`). */
@@ -54,7 +56,7 @@ type NewShell = { kind: "shell"; session: string; label?: string; cwd?: string }
 type Create =
 	| { kind: "workspace"; label?: string; cwd?: string }
 	| { kind: "tab"; workspace: string; label?: string; cwd?: string }
-	| { kind: "split"; pane: string; direction: "right" | "down"; cwd?: string };
+	| { kind: "split"; pane: string; terminal: string; direction: "right" | "down"; cwd?: string };
 
 function validCreate(body: unknown): body is Create | NewShell {
 	if (body === null || typeof body !== "object") return false;
@@ -71,7 +73,13 @@ function validCreate(body: unknown): body is Create | NewShell {
 	if (b.cwd !== undefined && !validText(b.cwd, 4096)) return false;
 	if (b.kind === "workspace") return true;
 	if (b.kind === "tab") return typeof b.workspace === "string" && WORKSPACE_ID.test(b.workspace);
-	return typeof b.pane === "string" && PANE_ID.test(b.pane) && (b.direction === "right" || b.direction === "down");
+	return (
+		typeof b.pane === "string" &&
+		PANE_ID.test(b.pane) &&
+		typeof b.terminal === "string" &&
+		validText(b.terminal, 1024) &&
+		(b.direction === "right" || b.direction === "down")
+	);
 }
 
 function createArgs(body: Create): string[] {
@@ -130,8 +138,9 @@ function json(value: Record<string, unknown>): HttpResponse {
 	return { kind: "json", value: value as JsonObject };
 }
 
-export default defineFacet((host) => {
+export default defineFacet((host, self) => {
 	serveToolSwitches(host, HerdrToolsKind, HERDR_SWITCHES, HerdrSwitches);
+	self.contribute(Preferences, [HerdrAppearance, HerdrPins]);
 	contribute(host, herdrPlugin.id("routes"), (self) => {
 		self.contribute(Http, {
 			routes: {
@@ -176,9 +185,17 @@ export default defineFacet((host) => {
 					handler: async (request, ctx) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
 						const body = await request.json(420_000);
-						if (!validInput(body)) return { kind: "error", status: 400 };
+						const terminal = (body as { terminal?: unknown } | null)?.terminal;
+						if (
+							!validInput(body) ||
+							typeof terminal !== "string" ||
+							!terminal.length ||
+							terminal.length > 1024 ||
+							terminal.includes("\0")
+						)
+							return { kind: "error", status: 400 };
 						try {
-							await sendPaneInput(body);
+							await sendPageInput(body, terminal);
 							return json({ ok: true });
 						} catch (error) {
 							return json({ ok: false, error: errorText(error) });
@@ -205,6 +222,11 @@ export default defineFacet((host) => {
 									() => body.cwd ?? homedir(),
 								);
 								return json({ ok: true, pane: value.pane, ...(terminal ? { terminal } : {}) });
+							}
+							if (body.kind === "split") {
+								const snap = await herdrSnapshot(10_000);
+								if (!freshPane(snap, body.pane, body.terminal))
+									return json({ ok: false, error: `stale pane: ${body.pane} is not open with that terminal` });
 							}
 							const result = (await herdr(createArgs(body), { timeoutMs: 10_000 })) as {
 								root_pane?: { pane_id?: unknown };

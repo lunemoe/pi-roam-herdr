@@ -18,7 +18,6 @@ import {
 import { FileLinks } from "@earendil-works/pi-roam/v1/web/files";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { HerdrPane, HerdrSnapshot } from "./herdr-cli.ts";
 import { IconButton } from "./icon-button.tsx";
 import { messages } from "./messages.ts";
 import { belongs, groupsOf, locationOf, paneKey, paneName, type Scope, selectPane } from "./navigation.ts";
@@ -29,6 +28,7 @@ import { HerdrMark, paneCommands, usePiDraft, useTabLabel } from "./pi-chat.tsx"
 import { useHerdrFiles } from "./pi-files.tsx";
 import { shortcuts, useAppearance, useFavorites } from "./preferences.ts";
 import { Terminal } from "./terminal.tsx";
+import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 import { postJson, usePoll } from "./use-poll.ts";
 
 type Props = SidePartProps<string | undefined>;
@@ -46,7 +46,8 @@ function Panel({ session, conversation, route }: Props) {
 	const [visible, setVisible] = useState(false);
 	const [compact, setCompact] = useState(true);
 	const [view, update] = useAppearance();
-	const { size, hide, wrap, theme } = view;
+	const { size, wrap, theme } = view;
+	const [hide, setHide] = useState(false);
 	const [menu, setMenu] = useState<"switch" | "new" | "more">();
 	const [busy, setBusy] = useState<"focus" | "create" | "manage">();
 	const [problem, setProblem] = useState("");
@@ -80,6 +81,7 @@ function Panel({ session, conversation, route }: Props) {
 	const selected = selectPane(snapshot, session, route.value);
 	const key = selected && paneKey(selected);
 	const { pins, recent, toggle: pin } = useFavorites(session, key);
+	const pinKeys = pins.map((p) => p.pane);
 	const panes = snapshot.panes ?? [];
 	const files = useHerdrFiles(session, conversation, body?.local === true, selected ? locationOf(selected) : "");
 	const insert = usePiDraft(session, conversation);
@@ -88,9 +90,9 @@ function Panel({ session, conversation, route }: Props) {
 	const next =
 		waiting.find((p) => p !== selected && panes.indexOf(p) > panes.indexOf(selected!)) ??
 		waiting.find((p) => p !== selected);
-	const fast = selected ? shortcuts(panes, selected, session, pins, recent) : [];
+	const fast = selected ? shortcuts(panes, selected, session, pinKeys, recent) : [];
 	const previous = recent.map((id) => panes.find((p) => paneKey(p) === id)).find((p) => p && p !== selected);
-	const pinned = !!key && pins.includes(key);
+	const pinned = !!key && pinKeys.includes(key);
 	const label = selected ? paneName(selected) : undefined;
 	useTabLabel(session, key, label);
 	const current = useRef<string | undefined>(undefined);
@@ -157,7 +159,10 @@ function Panel({ session, conversation, route }: Props) {
 		setBusy(create ? "create" : "focus");
 		setMenu(undefined);
 		try {
-			const result = await postJson(create ? CREATE_PATH : FOCUS_PATH, payload);
+			const result = await postJson(
+				create ? CREATE_PATH : FOCUS_PATH,
+				create && payload.kind === "split" ? { ...payload, terminal: selected?.terminal_id } : payload,
+			);
 			if (create && from === current.current) {
 				setAwaiting({
 					pane: String(result.pane),
@@ -173,6 +178,7 @@ function Panel({ session, conversation, route }: Props) {
 		}
 	}
 	const transitioning = !!changed && changed.id === key && (changed.closed || changed.tab === selected?.tab_id);
+	const splitAvailable = !!selected?.terminal_id;
 	useEffect(() => {
 		if (changed && !changed.closed && changed.id === key && selected?.tab_id !== changed.tab) setChanged(undefined);
 	}, [changed, key, selected?.tab_id]);
@@ -188,7 +194,7 @@ function Panel({ session, conversation, route }: Props) {
 				setChanged({ id: key, tab: selected.tab_id, closed: payload.action === "close" });
 			if (payload.action === "close" && key) {
 				drafts.delete(key);
-				if (pinned) pin(key);
+				if (pinned && key) pin(key);
 			}
 			refresh.current();
 		} catch (err) {
@@ -210,7 +216,9 @@ function Panel({ session, conversation, route }: Props) {
 		visible && selected && insert && !menu ? () => requestQuote((v) => v + 1) : undefined,
 	);
 	useCommand(paneCommands.attentionCmd, visible && next && !menu ? () => pick(next) : undefined);
-	const sidebar = <Navigator {...{ snapshot, session, selected, pick, pins }} close={rail ? undefined : dismiss} />;
+	const sidebar = (
+		<Navigator {...{ snapshot, session, selected, pick, pins: pinKeys }} close={rail ? undefined : dismiss} />
+	);
 	return (
 		<section
 			className={s.panel}
@@ -236,7 +244,7 @@ function Panel({ session, conversation, route }: Props) {
 						<IconButton
 							label={rail ? t("fit") : t("show")}
 							active={rail || menu === "switch"}
-							onClick={() => update({ hide: !hide })}
+							onClick={() => setHide(!hide)}
 						>
 							<ViewColumn2Icon />
 						</IconButton>
@@ -313,7 +321,7 @@ function Panel({ session, conversation, route }: Props) {
 								title={`${paneName(p)} · ${locationOf(p)}`}
 								data-state={p.agent_status}
 							>
-								{pins.includes(paneKey(p)) ? <KeepIcon /> : p.agent ? <SmartToyIcon /> : <TerminalIcon />}
+								{pinKeys.includes(paneKey(p)) ? <KeepIcon /> : p.agent ? <SmartToyIcon /> : <TerminalIcon />}
 								<span>{paneName(p)}</span>
 							</button>
 						))}
@@ -383,6 +391,7 @@ function Panel({ session, conversation, route }: Props) {
 					) : menu === "new" ? (
 						<Create
 							session={session}
+							splitAvailable={splitAvailable}
 							key={key}
 							projectFolder={files.projectFolder}
 							pane={selected}
@@ -397,7 +406,7 @@ function Panel({ session, conversation, route }: Props) {
 								{...{ snapshot, view, update, copied, dismiss, manage, pinned }}
 								disabled={unavailable}
 								togglePin={() => {
-									if (key) pin(key);
+									if (key) pin(key, label);
 									dismiss();
 								}}
 								focus={(payload) => void act(payload, false)}
@@ -602,6 +611,7 @@ function Navigator({
 }
 function Create({
 	session,
+	splitAvailable,
 	projectFolder,
 	pane,
 	submit,
@@ -610,6 +620,7 @@ function Create({
 	pane?: HerdrPane;
 	projectFolder?: string;
 	session: string;
+	splitAvailable: boolean;
 	submit: (payload: Record<string, unknown>) => void;
 	onCancel: () => void;
 }) {
@@ -689,6 +700,7 @@ function Create({
 							<hr />
 							<button
 								type="button"
+								disabled={!splitAvailable}
 								onClick={() => submit({ kind: "split", direction: "right", pane: pane.pane_id })}
 							>
 								<ViewColumn2Icon />
@@ -696,6 +708,7 @@ function Create({
 							</button>
 							<button
 								type="button"
+								disabled={!splitAvailable}
 								onClick={() => submit({ kind: "split", direction: "down", pane: pane.pane_id })}
 							>
 								<ViewAgendaIcon />

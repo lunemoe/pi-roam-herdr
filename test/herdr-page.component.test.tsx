@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 import { PAGE_SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { PreferenceViews } from "@earendil-works/pi-roam/v1/web/preferences";
 import {
 	ComposerParts,
 	OpenConversationProvider,
@@ -19,9 +20,16 @@ import { useState } from "react";
 import { HerdrPane } from "../contract.web.ts";
 import { INPUT_PATH } from "../paths.ts";
 import { useHerdrFiles } from "../pi-files.tsx";
+import { HerdrAppearance, HerdrPins } from "../settings.ts";
+import { AppearancePicker } from "../settings-view.tsx";
 import { herdrCalls, ownerToken, removePane, setupHerdr } from "./herdr-page.node.ts";
 
-type Posted = { readonly pane: string; readonly text?: string; readonly keys?: readonly string[] };
+type Posted = {
+	readonly pane: string;
+	readonly terminal?: string;
+	readonly text?: string;
+	readonly keys?: readonly string[];
+};
 
 const SCREENS: Readonly<Record<string, string>> = { "w1:p1": "one\n", "w1:p2": "npm test" };
 const WAIT = { timeout: 5000 };
@@ -191,7 +199,7 @@ describe("the Herdr pane", () => {
 		assert.equal(posts.length, 0, "confirming an IME candidate must not submit the command");
 		await page.user.click(send);
 		await waitFor(() => assert.equal(posts.length, 1), WAIT);
-		assert.deepEqual(posts[0], { pane: "w1:p2", text: "echo hi", keys: ["enter"] });
+		assert.deepEqual(posts[0], { pane: "w1:p2", terminal: "term_02", text: "echo hi", keys: ["enter"] });
 		await waitFor(() => assert.equal(input().value, ""), WAIT);
 		await waitFor(
 			async () =>
@@ -203,7 +211,7 @@ describe("the Herdr pane", () => {
 		await page.user.type(input(), "second line");
 		await page.user.keyboard("{Enter}");
 		await waitFor(() => assert.equal(posts.length, 2), WAIT);
-		assert.deepEqual(posts[1], { pane: "w1:p2", text: "second line" });
+		assert.deepEqual(posts[1], { pane: "w1:p2", terminal: "term_02", text: "second line" });
 		await waitFor(
 			async () =>
 				assert.deepEqual(herdrTokens(await herdrCalls(), "w1:p2"), [
@@ -221,7 +229,7 @@ describe("the Herdr pane", () => {
 		await page.user.click(page.screen.getByRole("button", { name: "Extra keys" }));
 		await page.user.click(page.screen.getByRole("button", { name: "Esc" }));
 		await waitFor(() => assert.equal(posts.length, 1), WAIT);
-		assert.deepEqual(posts[0], { pane: "w1:p2", keys: ["esc"] });
+		assert.deepEqual(posts[0], { pane: "w1:p2", terminal: "term_02", keys: ["esc"] });
 		await waitFor(async () => assert.deepEqual(herdrTokens(await herdrCalls(), "w1:p2"), [{ key: "esc" }]), WAIT);
 	});
 
@@ -390,6 +398,7 @@ describe("the Herdr pane", () => {
 		await waitFor(() => assert.ok(button("Switch pane").textContent?.includes("checks")), WAIT);
 		await page.user.click(button("More actions"));
 		await page.user.click(button("Close pane"));
+		assert.match(document.querySelector("[data-pop]")?.textContent ?? "", /named shell “build”/);
 		await page.user.click(button("Cancel"));
 		assert.equal(
 			(await herdrCalls()).some((a) => a[1] === "close"),
@@ -431,7 +440,7 @@ describe("the Herdr pane", () => {
 		assert.ok(document.querySelector("pre")!.clientHeight >= 140);
 		assert.equal(host.scrollWidth, host.clientWidth);
 		await page.user.click(esc);
-		await waitFor(() => assert.deepEqual(posts, [{ pane: "w1:p2", keys: ["esc"] }]), WAIT);
+		await waitFor(() => assert.deepEqual(posts, [{ pane: "w1:p2", terminal: "term_02", keys: ["esc"] }]), WAIT);
 	});
 });
 
@@ -470,4 +479,53 @@ it("opens local folders and relative paths via Pi Files and hides remote links",
 	await page.user.click(button("file"));
 	assert.match(JSON.stringify(routes[0]), /pi.files.pane.*\/work\/demo/);
 	assert.match(JSON.stringify(routes[1]), /pi.files.file.*\/work\/demo\/src\/page.ts/);
+});
+
+let seenViews: readonly { preference: { name: string } }[] = [];
+it("shows waiting agents on the Pi composer button without opening the panel", async () => {
+	await setupHerdr();
+	const page = await componentPage({ as: "owner" });
+	sessionStorage.setItem(PAGE_SIGN_IN_STORAGE, await ownerToken(page.person));
+	page.render(<HerdrPaneHost />);
+	await waitFor(() => {
+		const button = document.querySelector<HTMLElement>('[data-herdr-attention="1"]');
+		assert.ok(button, "blocked agent appears on the composer button");
+		assert.match(button.getAttribute("title") ?? "", /Needs input 1/);
+		assert.equal(button.getAttribute("aria-label"), "Open Herdr");
+	}, WAIT);
+	await removePane("w1:p3");
+	await waitFor(() => assert.equal(document.querySelector("[data-herdr-attention]"), null), { timeout: 7000 });
+});
+
+function NativePreferences() {
+	const views = useRegistry(PreferenceViews) ?? [];
+	seenViews = views;
+	return views.filter((view) => view.preference.name === HerdrAppearance.name).length === 1 ? (
+		<AppearancePicker label="Herdr" description={undefined} />
+	) : null;
+}
+it("uses one native preference row, saves appearance in Pi, and shares the saved values", async () => {
+	const page = await componentPage({ as: "owner" });
+	page.render(<NativePreferences />);
+	await page.loaded();
+	assert.equal(seenViews.filter((view) => view.preference.name === HerdrAppearance.name).length, 1);
+	const button = (name: string | RegExp) => page.screen.getByRole("button", { name });
+	assert.ok(button(/Herdr Follow Pi/));
+	await page.user.click(button(/Herdr Follow Pi/));
+	await page.user.click(await page.screen.findByRole("menuitemradio", { name: "Dark" }));
+	await waitFor(() => assert.ok(button(/Herdr Dark/)), WAIT);
+	await page.user.click(button(/Terminal text size/));
+	await page.user.click(await page.screen.findByRole("menuitemradio", { name: "15 px" }));
+	await waitFor(() => assert.ok(button(/Terminal text size.*15 px/)), WAIT);
+	await page.user.click(page.screen.getByRole("switch", { name: /Wrap long lines/ }));
+	await waitFor(
+		() =>
+			assert.equal(
+				page.screen.getByRole("switch", { name: /Wrap long lines/ }).getAttribute("aria-checked"),
+				"false",
+			),
+		WAIT,
+	);
+	assert.equal(HerdrPins.name, "zero.herdr.pins");
+	assert.equal(HerdrAppearance.name, "zero.herdr.appearance");
 });

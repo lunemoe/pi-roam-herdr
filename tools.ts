@@ -30,13 +30,14 @@ import type { Location } from "@earendil-works/pi-roam/v1/harness";
 import type { ConversationId, ToolOutcome } from "@earendil-works/pi-roam/v1/worker";
 import type { CodeModeTool, HarnessTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
-import { herdrDetails, usedHerdr } from "./call-line.ts";
+import { herdrDetails, herdrTarget, usedHerdr } from "./call-line.ts";
 import { HerdrToolsKind } from "./contract.ts";
-import { errorText, type HerdrPane, herdr, herdrSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
+import { errorText, herdr, herdrSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
 import { openShell } from "./open-shell.ts";
-import { sendPaneInput, serialByKey, validAgent, WORKSPACE_ID } from "./pane-input.ts";
+import { PANE_ID, sendPaneInput, serialByKey, validAgent, WORKSPACE_ID } from "./pane-input.ts";
 import { runCommand, shellDirectory } from "./runner.ts";
 import { checkedShellName, deltaSince, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
+import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 /** Where a conversation works now (OpenHarness.location); none when it works nowhere. */
 export type LocationOf = (conversation: ConversationId, context: Context) => Promise<Location | undefined>;
@@ -107,6 +108,15 @@ async function resolveShell(session: string, name: string): Promise<{ readonly p
 	return { pane };
 }
 
+/** Resolve an agent name or pane ID to the snapshot row. Names must identify one live agent. */
+function agentPane(snapshot: HerdrSnapshot, target: string): HerdrPane | undefined {
+	const panes = snapshot.panes ?? [];
+	if (PANE_ID.test(target)) return panes.find((p) => p.pane_id === target);
+	const matches = panes.filter(
+		(p) => (p.agent && p.display_agent === target) || p.agent === target || p.label === target,
+	);
+	return matches.length === 1 ? matches[0] : matches.find((p) => p.agent === target);
+}
 /** What runs in front of a pane's shell now: whether the shell itself is idle, and the names in front of it. */
 async function foregroundOf(paneId: string): Promise<{ readonly busy: boolean; readonly names: string[] }> {
 	try {
@@ -416,7 +426,7 @@ function treeTool(): HarnessTool {
 		replay: "safe",
 		execute: async () => {
 			const snapshot = await herdrSnapshot();
-			return answer(treeRows(snapshot), treeText(snapshot));
+			return answer(treeRows(snapshot), treeText(snapshot), { kind: "tree" });
 		},
 	});
 }
@@ -439,19 +449,21 @@ function peekTool(): HarnessTool {
 		execute: async ({ target, lines, source }) => {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
 			const from = source ?? "recent";
+			const snapshot = await herdrSnapshot();
+			const pane = agentPane(snapshot, target);
 			const paneLike = /^[A-Za-z0-9_-]+:p\d+$/.test(target);
 			const text = stripAnsi(
 				(await herdr([
-					paneLike ? "pane" : "agent",
+					paneLike || pane ? "pane" : "agent",
 					"read",
-					target,
+					pane?.pane_id ?? target,
 					"--source",
 					from,
 					"--lines",
 					String(lines ?? 80),
 				])) as string,
 			);
-			return answer({ target, text }, text);
+			return answer({ target, text }, text, pane ? herdrTarget(pane, target) : undefined);
 		},
 	});
 }
@@ -479,7 +491,8 @@ function promptTool(): HarnessTool {
 		execute: async ({ target, text, wait, until, timeout }) => {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
 			const waiting = wait === true || until !== undefined;
-			const args = ["agent", "prompt", target, text];
+			const pane = agentPane(await herdrSnapshot(), target);
+			const args = ["agent", "prompt", pane?.pane_id ?? target, text];
 			if (waiting) args.push("--wait");
 			if (until !== undefined) args.push("--until", until);
 			const ms = (timeout ?? 60) * 1000;
@@ -487,7 +500,7 @@ function promptTool(): HarnessTool {
 			const result = await herdr(args, { timeoutMs: waiting ? ms + 10_000 : 20_000 });
 			const value =
 				typeof result === "object" && result !== null ? (result as JsonObject) : { value: result as JsonObject };
-			return answer({ target, result: value }, JSON.stringify(value));
+			return answer({ target, result: value }, JSON.stringify(value), pane ? herdrTarget(pane, target) : undefined);
 		},
 	});
 }
@@ -509,13 +522,14 @@ function waitTool(): HarnessTool {
 		execute: async ({ target, until, timeout }) => {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
 			const ms = (timeout ?? 120) * 1000;
-			const args = ["agent", "wait", target];
+			const pane = agentPane(await herdrSnapshot(), target);
+			const args = ["agent", "wait", pane?.pane_id ?? target];
 			if (until !== undefined) args.push("--until", until);
 			args.push("--timeout", String(ms));
 			const result = await herdr(args, { timeoutMs: ms + 10_000 });
 			const value =
 				typeof result === "object" && result !== null ? (result as JsonObject) : { value: result as JsonObject };
-			return answer({ target, result: value }, JSON.stringify(value));
+			return answer({ target, result: value }, JSON.stringify(value), pane ? herdrTarget(pane, target) : undefined);
 		},
 	});
 }
@@ -537,13 +551,22 @@ function focusTool(): HarnessTool {
 				fail("give `workspace` or `agent` to focus");
 			if (agent !== undefined && agent !== "") {
 				if (!validAgent(agent)) fail("invalid target");
-				await herdr(["agent", "focus", agent]);
-				return answer({ focused: { agent } }, `Focused agent ${agent} in Herdr.`);
+				const snapshot = await herdrSnapshot();
+				const pane = agentPane(snapshot, agent);
+				if (!pane) fail(`no unique live agent named ${agent}`);
+				await herdr(["agent", "focus", pane.pane_id]);
+				return answer({ focused: { agent } }, `Focused agent ${agent} in Herdr.`, herdrTarget(pane, agent));
 			}
 			const id = workspace ?? "";
 			if (!WORKSPACE_ID.test(id)) fail("invalid workspace");
+			const snapshot = await herdrSnapshot();
+			const focused = snapshot.panes?.find((p) => p.workspace_id === id);
 			await herdr(["workspace", "focus", id]);
-			return answer({ focused: { workspace: id } }, `Focused workspace ${id} in Herdr.`);
+			return answer(
+				{ focused: { workspace: id } },
+				`Focused workspace ${id} in Herdr.`,
+				focused ? herdrTarget(focused) : undefined,
+			);
 		},
 	});
 }

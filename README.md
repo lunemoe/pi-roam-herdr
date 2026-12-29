@@ -6,6 +6,8 @@
 
 <img src="docs/right.png" width="364" alt="Right-side Herdr panel with a quick switch to a waiting agent"> <img src="docs/quote.png" width="364" alt="Review terminal output before inserting it into the Pi conversation draft">
 
+<img src="docs/close-shell.png" width="320" alt="Closing a named session shell explains what the agents will lose">
+
 ## Install
 
 Use Node.js 26.15.1 or later, Pi Roam 1.12.x, and a running Herdr server with the 0.9.5 CLI. The plugin uses the Herdr installation available to the Pi Roam server and its workers. Linux and Bash are the primary test environment.
@@ -28,16 +30,16 @@ For a checkout already registered as a local plugin source, run `npm ci --ignore
 
 ## Work in a pane
 
-Press the Herdr icon in the conversation composer, run **Open Herdr** in the command palette, or select **Herdr** in the session’s **+** menu. The first split opens to the right of the conversation. Pi Roam honors existing tabs and saved layouts. A shell tool’s transcript link opens that terminal directly. On first open, the panel prefers a shell belonging to the current Pi session, then Herdr’s focused pane. A closed selection leaves input disconnected until you choose a different pane.
+Press the Herdr icon in the conversation composer, run **Open Herdr** in the command palette, or select **Herdr** in the session’s **+** menu. When a Herdr agent is blocked, the composer button shows a count and the tooltip names how many agents need input; the panel opens to the current session’s shell or Herdr’s focused pane. The first split opens to the right of the conversation. Pi Roam honors existing tabs and saved layouts. A shell tool’s transcript link opens that terminal directly. On first open, the panel prefers a shell belonging to the current Pi session, then Herdr’s focused pane. A closed selection leaves input disconnected until you choose a different pane.
 
 - **Switch panes.** Click the title to search by workspace, tab, pane ID, name, agent, or working directory. Use the arrow keys and Enter to pick a result. The amber count in the header jumps to the next agent waiting for input. **Needs input** filters the list. On narrow panels the strip under the title offers pinned, recent and related panes, with a return arrow after a switch. **This session** shows panes tagged by the session’s shell tools.
 - **Create and focus.** The **+** in Herdr creates a workspace, tab, or split. **New session shell** creates a named shell shared with this Pi session’s agents, using the same metadata as the `open` tool. A local session folder is offered when available. A plain workspace, tab or split stays independent of the agent tools. Choosing or creating a pane here leaves Herdr’s focus alone. The **More actions** menu can explicitly focus a workspace, tab, or agent in Herdr.
-- **Organize.** Use **More actions** to pin a pane, rename the pane, tab or workspace, move a pane into another tab, or adjust a split. **Close pane** stops processes after confirmation. These layout changes require Herdr to report a stable terminal ID. Renaming a pane changes its display label and preserves its agent shell name.
+- **Organize.** Use **More actions** to pin a pane, rename the pane, tab or workspace, move a pane into another tab, or adjust a split. **Close pane** stops processes after confirmation, and names the shell when it is this session’s named shell so its removal from the agent tools’ live list is clear. These layout changes require Herdr to report a stable terminal ID. Renaming a pane changes its display label and preserves its agent shell name.
 - **Quote in Pi.** Select output or click the chat bubble for the last 24 displayed lines. Check and edit the preview before adding it to the matching conversation draft. The preview keeps at most the last 12,000 characters. You decide when to send. The action appears with a single matching Pi composer mounted in this area.
 - **Inspect files.** For local Herdr with access to This device, click the folder in the status row or use the file icon when output includes paths such as `src/main.ts:14:9`. Pi Files can reveal the line when its link provider is available on that machine. The fallback opens the file. Remote Herdr targets skip local file links.
 - **Type directly.** Click or tap the screen. Arrow keys, Esc, Tab, Enter and Ctrl combinations go to the pane. Shift+Tab leaves it. Select output to copy it. The keyboard button toggles extra keys.
 - **Compose and review.** The bottom field keeps a separate draft per terminal while the panel stays mounted. Shift+Enter adds a line. Enter or the send button submits. Toggle ↵ off to omit the extra Enter. A multiline paste on the screen opens in the draft for review. Embedded newlines are still sent as part of the text.
-- **Read output.** Scroll up to pause updates, then choose **Jump to latest**. **History** and **Find in output** read up to 500 recent lines. Use **More actions** to copy plain text. **Appearance** controls wrapping, font size and light or dark colors. The default follows Pi. View settings and per-session pins are kept in this browser tab’s session storage. Terminal drafts stay in memory.
+- **Read output.** Scroll up to pause updates, then choose **Jump to latest**. **History** and **Find in output** read up to 500 recent lines. Use **More actions** to copy plain text. **Appearance** controls wrapping, font size and light or dark colors. The default follows Pi. Appearance and per-session pins are saved as Pi Roam personal preferences, available from Pi’s Preferences (Herdr: terminal theme, text size, wrapping) and in the panel’s **Appearance** menu. Terminal drafts stay in memory while the panel stays mounted.
 - **Recover.** If delivery fails, inspect the pane before resuming. The plugin drops unsent keystrokes, including a queued Enter. Other clients can still change the command line.
 
 With the pane active, search the command palette for **Herdr** to switch panes, find output, create or split, jump to a waiting agent, or review a quote. Commands appear when their targets are available.
@@ -84,4 +86,4 @@ npm test
 npm run test:page
 ```
 
-Tests use an isolated copy of the plugin, a temporary Pi Roam server and a fake Herdr CLI. Shell tests also run real Bash, with `script` from util-linux for the Linux PTY test. Page tests require Chrome or Chromium, optionally set via `CHROMIUM_BIN`.
+Tests use an isolated copy of the plugin, a temporary Pi Roam server and a fake Herdr CLI. Page input and split creation carry the terminal ID and are checked against a fresh snapshot; a stale ID is refused before any write. `peek`, `prompt`, `wait` and `focus` resolve an agent name to a pane ID before calling Herdr, so their transcript cards can link to that pane. Shell tests also run real Bash, with `script` from util-linux for the Linux PTY test. Page tests require Chrome or Chromium, optionally set via `CHROMIUM_BIN`.

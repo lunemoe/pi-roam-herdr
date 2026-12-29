@@ -1,0 +1,70 @@
+// Shapes of the Herdr snapshot and its rows. Browser-safe: no Node imports.
+
+/** A Herdr workspace, as the snapshot and the list commands give it. */
+export type HerdrWorkspace = {
+	readonly workspace_id: string;
+	readonly label?: string;
+	readonly number?: number;
+	readonly focused?: boolean;
+	readonly active_tab_id?: string;
+	readonly tab_count?: number;
+	readonly pane_count?: number;
+	readonly agent_status?: string;
+};
+
+/** A Herdr tab. */
+export type HerdrTab = {
+	readonly tab_id: string;
+	readonly workspace_id: string;
+	readonly label?: string;
+	readonly number?: number;
+	readonly focused?: boolean;
+	readonly pane_count?: number;
+	readonly agent_status?: string;
+};
+
+/** A Herdr pane, with the display-only metadata this plugin reports on the panes it opens. */
+export type HerdrPane = {
+	readonly pane_id: string;
+	readonly workspace_id: string;
+	readonly tab_id: string;
+	readonly terminal_id?: string;
+	readonly label?: string;
+	readonly display_agent?: string;
+	readonly cwd?: string;
+	readonly foreground_cwd?: string;
+	readonly title?: string;
+	readonly terminal_title?: string;
+	readonly terminal_title_stripped?: string;
+	readonly tokens?: Readonly<Record<string, string>>;
+	readonly agent?: string;
+	readonly agent_status?: string;
+	readonly focused?: boolean;
+	readonly revision?: number;
+	readonly scroll?: { readonly viewport_rows?: number; readonly offset_from_bottom?: number };
+};
+
+/** A Herdr agent, as the snapshot gives it. */
+export type HerdrAgent = {
+	readonly pane_id: string;
+	readonly workspace_id?: string;
+	readonly tab_id?: string;
+	readonly agent?: string;
+	readonly agent_status?: string;
+	readonly focused?: boolean;
+	readonly cwd?: string;
+	readonly terminal_title?: string;
+	readonly revision?: number;
+};
+
+/** One Herdr session's live state: what `herdr api snapshot` answers. */
+export type HerdrSnapshot = {
+	readonly version?: string;
+	readonly focused_workspace_id?: string;
+	readonly focused_tab_id?: string;
+	readonly focused_pane_id?: string;
+	readonly workspaces?: readonly HerdrWorkspace[];
+	readonly tabs?: readonly HerdrTab[];
+	readonly panes?: readonly HerdrPane[];
+	readonly agents?: readonly HerdrAgent[];
+};
