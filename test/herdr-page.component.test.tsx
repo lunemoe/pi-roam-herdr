@@ -36,6 +36,8 @@ addPane,
 	recordUncollected,
 	removePane,
 	sendHerdrEvent,
+	setHerdrFailure,
+	setHerdrOffline,
 	setPaneTokens,
 	setupHerdr,
 	startEventSocket,
@@ -863,4 +865,110 @@ it("refreshes from local TUI events, slows idle polling and still updates local 
 		await clearLocalRun();
 		await stopEventSocket();
 	}
+});
+
+it("explains an offline Herdr without raw errors, retries with backoff, and recovers automatically or on demand", async () => {
+	const { page, session } = await preparedPage();
+	await page.setViewport({ width: 390, height: 844, phone: true });
+	let states = 0;
+	const originalFetch = window.fetch.bind(window);
+	window.fetch = async (input, init) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+		const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+		if (method === "GET" && new URL(url, location.href).pathname === STATE_PATH) states++;
+		return originalFetch(input, init);
+	};
+	await setHerdrOffline(true);
+	page.render(<HerdrPaneHost session={session} />);
+	page.setLanguage("zh-Hans");
+	try {
+		await waitFor(() => assert.ok(document.body.innerText.includes("Herdr 尚未启动")), WAIT);
+		const notice = document.querySelector('[data-connection="offline"]');
+		assert.ok(notice, "offline notice shown");
+		assert.ok(page.screen.getByRole("button", { name: "立即重试" }));
+		assert.match(document.body.innerText, /herdr/);
+		assert.doesNotMatch(document.body.innerText, /no herdr server is running|server_not_running/i);
+		const details = notice.querySelector("details")!;
+		assert.equal(details.hasAttribute("open"), false);
+		assert.match(details.textContent ?? "", /no herdr server is running/);
+		const host = document.querySelector<HTMLElement>("[data-herdr-host]")!;
+		await waitFor(
+			() =>
+				assert.ok((notice as HTMLElement).getBoundingClientRect().right <= host.getBoundingClientRect().right + 1),
+			WAIT,
+		);
+		await waitFor(() => assert.ok(states >= 1), WAIT);
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		const settled = states;
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		assert.equal(states, settled, "offline retries wait for backoff instead of hammering");
+		await setPaneTokens("w1:p2", { pi_roam_shell: "recovered-shell", pi_roam_session: session });
+		await startEventSocket();
+		await setHerdrOffline(false);
+		await waitFor(() => assert.match(document.body.innerText, /recovered-shell/), { timeout: 9000 });
+		await waitFor(async () => assert.ok((await eventSubscriptions()) >= 1), WAIT);
+		assert.equal(document.querySelector('[data-connection="offline"]'), null);
+		const beforeManual = states;
+		await setHerdrOffline(true);
+		await stopEventSocket();
+		await waitFor(() => assert.ok(document.querySelector('[data-connection="offline"]')), { timeout: 6000 });
+		assert.ok(document.body.innerText.includes("Herdr 连接已中断"));
+		assert.doesNotMatch(document.body.innerText, /no herdr server is running/i);
+		await waitFor(() => assert.ok(host.scrollWidth <= host.clientWidth + 1), WAIT);
+		await page.user.click(page.screen.getByRole("button", { name: "立即重试" }));
+		await waitFor(() => assert.ok(states >= beforeManual + 1), { timeout: 1500 });
+		const afterRetry = states;
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		assert.equal(states, afterRetry, "one manual retry sends one snapshot request");
+		await setPaneTokens("w1:p2", { pi_roam_shell: "retry-shell", pi_roam_session: session });
+		await setHerdrOffline(false);
+		await startEventSocket();
+		await page.user.click(page.screen.getByRole("button", { name: "立即重试" }));
+		await waitFor(() => assert.match(document.body.innerText, /retry-shell/), { timeout: 2000 });
+		await waitFor(() => assert.equal(document.querySelector('[data-connection="offline"]'), null), { timeout: 2000 });
+		await setHerdrFailure({ code: "protocol_mismatch", message: "herdr protocol mismatch: private detail" });
+		window.dispatchEvent(new Event("online"));
+		await waitFor(() => assert.ok(document.querySelector('[data-connection="error"]')), WAIT);
+		assert.ok(document.body.innerText.includes("Herdr 暂时不可用"));
+		assert.doesNotMatch(document.body.innerText, /protocol mismatch|private detail/i);
+		const calls = await herdrCalls();
+		assert.equal(
+			calls.some((args) => args[0] === "server"),
+			false,
+			"never starts a Herdr server",
+		);
+		assert.equal(
+			calls.some((args) => args[0] === "pane" && ["run", "send-text", "send-keys"].includes(args[1] ?? "")),
+			false,
+			"no command is replayed during recovery",
+		);
+	} finally {
+		window.fetch = originalFetch;
+		await setHerdrFailure(null).catch(() => {});
+		await setHerdrOffline(false).catch(() => {});
+		await stopEventSocket();
+	}
+});
+
+it("shows sign-in and owner permission messages instead of raw API errors", async () => {
+	const page = await componentPage({ as: "outsider" });
+	const token = await ownerToken(page.person);
+	sessionStorage.setItem(PAGE_SIGN_IN_STORAGE, token);
+	const session = "00000000-0000-7000-8000-000000000001" as SessionId;
+	page.render(<HerdrPaneHost session={session} />);
+	page.setLanguage("zh-Hans");
+	await waitFor(() => assert.ok(document.body.innerText.includes("无法访问 Herdr")), WAIT);
+	const notice = document.querySelector('[data-connection="auth"][data-connection-reason="forbidden"]');
+	assert.ok(notice, "owner permission notice shown");
+	assert.equal(notice.querySelector("details")?.hasAttribute("open"), false);
+	assert.doesNotMatch(document.body.innerText, /Only a Pi owner/);
+	await page.user.click(notice.querySelector("summary")!);
+	assert.ok(document.body.innerText.includes("Only a Pi owner"), "raw message is available when expanded");
+	sessionStorage.removeItem(PAGE_SIGN_IN_STORAGE);
+	await page.user.click(page.screen.getByRole("button", { name: "立即重试" }));
+	await waitFor(() => assert.ok(document.body.innerText.includes("需要登录 Pi Roam")), WAIT);
+	assert.ok(document.querySelector('[data-connection-reason="sign-in"]'));
+	sessionStorage.setItem(PAGE_SIGN_IN_STORAGE, token);
+	await page.user.click(page.screen.getByRole("button", { name: "立即重试" }));
+	await waitFor(() => assert.ok(document.body.innerText.includes("无法访问 Herdr")), WAIT);
 });

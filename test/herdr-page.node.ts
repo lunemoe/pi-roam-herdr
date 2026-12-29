@@ -286,3 +286,20 @@ export async function clearLocalRun(): Promise<void> {
 	activeRun = undefined;
 	if (run) await rm(run.root, { recursive: true, force: true });
 }
+
+/** Makes the fake Herdr CLI behave like a stopped (or freshly started) local server. */
+export async function setHerdrOffline(offline: boolean): Promise<void> {
+	const file = process.env.FAKE_HERDR_STATE!;
+	const data = JSON.parse(readFileSync(file, "utf8"));
+	data.offline = offline;
+	writeFileSync(file, JSON.stringify(data));
+}
+
+/** Makes snapshot reads fail with an ordinary (non-offline) Herdr error envelope. */
+export async function setHerdrFailure(failure: { code: string; message: string } | null): Promise<void> {
+	const file = process.env.FAKE_HERDR_STATE!;
+	const data = JSON.parse(readFileSync(file, "utf8"));
+	if (failure) data.failure = failure;
+	else delete data.failure;
+	writeFileSync(file, JSON.stringify(data));
+}

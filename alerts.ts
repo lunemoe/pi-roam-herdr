@@ -4,9 +4,13 @@ import { belongs, linkedPanes } from "./navigation.ts";
 import { STATE_PATH } from "./paths.ts";
 import { tuiRefresh } from "./tui-refresh.ts";
 import type { HerdrSnapshot } from "./types.ts";
-import { AccessDenied, readJson } from "./use-poll.ts";
+import { AccessDenied, type ConnectionProblem, connectionProblem, RequestError, readJson } from "./use-poll.ts";
 
-type Snapshot = { body?: { snapshot: HerdrSnapshot; local: boolean; core?: unknown }; error: string };
+type Snapshot = {
+	body?: { snapshot: HerdrSnapshot; local: boolean; core?: unknown };
+	error: string;
+	problem?: ConnectionProblem;
+};
 const POLL_MS = 3000;
 const EVENT_POLL_MS = 10_000;
 const BACKGROUND_MS = 15_000;
@@ -94,17 +98,30 @@ async function load() {
 		};
 		const body = { snapshot: (data.snapshot ?? {}) as HerdrSnapshot, local: data.local === true, core: data.core };
 		const error = typeof data.tuiError === "string" ? data.tuiError : "";
+		const code = typeof data.tuiErrorCode === "string" ? data.tuiErrorCode : undefined;
+		const problem = error ? connectionProblem(new RequestError(error, code)) : undefined;
 		failing = false;
 		backoff = POLL_MS;
 		localWork = hasLocalWork(body);
-		if (current.error !== error || JSON.stringify(current.body) !== JSON.stringify(body)) publish({ body, error });
+		if (
+			current.error !== error ||
+			current.problem?.kind !== problem?.kind ||
+			current.problem?.code !== problem?.code ||
+			JSON.stringify(current.body) !== JSON.stringify(body)
+		)
+			publish({ body, error, ...(problem ? { problem } : {}) });
 	} catch (error) {
 		if (request.signal.aborted) return;
 		events.stop();
 		const message = error instanceof Error ? error.message : String(error);
+		const problem = connectionProblem(error);
 		// A transport outage keeps the last view read-only. Loss of owner access clears it immediately.
-		if (current.error !== message || error instanceof AccessDenied)
-			publish({ body: error instanceof AccessDenied ? undefined : current.body, error: message });
+		if (current.error !== message || current.problem?.kind !== problem.kind || error instanceof AccessDenied)
+			publish({
+				body: error instanceof AccessDenied ? undefined : current.body,
+				error: message,
+				problem,
+			});
 		failing = true;
 		backoff = Math.min(15000, backoff * 2);
 		health = { ...health, failures: health.failures + 1, retry: backoff };

@@ -1714,6 +1714,15 @@
 .diagnostics p {
 	overflow-wrap: anywhere;
 }
+.diagnosticError summary {
+	cursor: pointer;
+	color: var(--sub);
+}
+.diagnosticError pre,
+.diagnosticError p {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
 .pop form .placement {
 	display: flex;
 	align-items: center;

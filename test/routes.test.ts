@@ -59,7 +59,10 @@ before(async () => {
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_LOG, JSON.stringify(args) + "\\n");
-if (args[0] === "status" && args[1] === "--json") {
+if (args[0] === "api" && args[1] === "snapshot" && process.env.FAKE_OFFLINE === "1") {
+	process.stdout.write(JSON.stringify({ id: "cli:1", error: { code: "server_not_running", message: "no herdr server is running at /home/example/.config/herdr/herdr.sock; run herdr to start or attach it" } }));
+	process.exit(1);
+} else if (args[0] === "status" && args[1] === "--json") {
 	process.stdout.write(JSON.stringify({ server: { running: true, compatible: true, protocol: 22, socket: process.env.FAKE_OUT+".sock" } }));
 } else if (args[0] === "api" && args[1] === "snapshot") {
 	process.stdout.write(JSON.stringify({ id: "cli:1", result: { snapshot: { version: "test", workspaces: [{ workspace_id: "w1", label: "One" }], tabs: [{ tab_id: "w1:t1", workspace_id: "w1", label: "Main" }], panes: [{ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_1" }] } } }));
@@ -840,6 +843,22 @@ it("requires the owner and an exact session shell identity for discard", async (
 	assert.equal((await post({ ...request, runId: "../pending" }, ownerToken)).status, 400);
 	assert.equal((await (await post(request, ownerToken)).json()).ok, false);
 	assert.deepEqual(await calls(), []);
+});
+
+it("reports a stopped Herdr as a structured offline error and keeps owner refusals distinct", async () => {
+	process.env.FAKE_OFFLINE = "1";
+	try {
+		const response = await call(STATE_PATH, {}, ownerToken);
+		assert.equal(response.status, 200);
+		const body = await response.json();
+		assert.equal(body.ok, false);
+		assert.equal(body.errorCode, "server_not_running");
+		assert.match(body.error, /no herdr server is running/);
+	} finally {
+		delete process.env.FAKE_OFFLINE;
+	}
+	const denied = await call(STATE_PATH, {}, otherToken);
+	assert.equal(denied.status, 403);
 });
 
 it("shares a read-only subscription, resyncs after loss and closes on sign-in revocation", async () => {

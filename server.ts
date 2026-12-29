@@ -20,11 +20,9 @@ import { storedHerdr } from "./compat.ts";
 import { HERDR_SWITCHES, HerdrSwitchesOptions, HerdrToolsKind } from "./contract.ts";
 import { controlUntil, releaseControl, takeControl, withCheckedPane } from "./control.ts";
 import { coreState, stopCore } from "./core-state.ts";
-
 import { ownerDeliveries, ownerDelivery, ownerScope } from "./delivery.ts";
 import { discardRun, validDiscard } from "./discard.ts";
-
-import { errorText, herdr, herdrSnapshot, sharedSnapshot } from "./herdr-cli.ts";
+import { errorText, HerdrError, herdr, herdrSnapshot, sharedSnapshot } from "./herdr-cli.ts";
 import { freshPane, TAB_ID } from "./identity.ts";
 import { changeLink, readLinks } from "./link-store.ts";
 import { manage, validManage } from "./manage.ts";
@@ -73,6 +71,13 @@ const HerdrSwitches = storedHerdr.thingValue(HerdrToolsKind, "switches", HerdrSw
 
 const validText = (value: unknown, max: number): value is string =>
 	typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0");
+function requestErrorCode(error: unknown) {
+	return error instanceof HerdrError ? error.code : undefined;
+}
+function requestErrorBody(error: unknown) {
+	const code = requestErrorCode(error);
+	return { ok: false, error: errorText(error), ...(code ? { errorCode: code } : {}) };
+}
 
 type NewShell = {
 	kind: "shell";
@@ -298,8 +303,17 @@ export default defineFacet((host, self) => {
 							});
 						} catch (error) {
 							const core = coreState();
-							if (core) return json({ ok: true, core, snapshot: {}, local: false, tuiError: errorText(error) });
-							return json({ ok: false, error: errorText(error) });
+							const code = requestErrorCode(error);
+							if (core)
+								return json({
+									ok: true,
+									core,
+									snapshot: {},
+									local: false,
+									tuiError: errorText(error),
+									...(code ? { tuiErrorCode: code } : {}),
+								});
+							return json(requestErrorBody(error));
 						}
 					},
 				},
@@ -441,7 +455,7 @@ export default defineFacet((host, self) => {
 							}
 							return json({ ok: true, runs });
 						} catch (error) {
-							return json({ ok: false, error: errorText(error) });
+							return json(requestErrorBody(error));
 						}
 					},
 				},
@@ -466,7 +480,7 @@ export default defineFacet((host, self) => {
 							const text = await herdr(args, { timeoutMs: 10_000 });
 							return json({ ok: true, text: typeof text === "string" ? text : "" });
 						} catch (error) {
-							return json({ ok: false, error: errorText(error) });
+							return json(requestErrorBody(error));
 						}
 					},
 				},

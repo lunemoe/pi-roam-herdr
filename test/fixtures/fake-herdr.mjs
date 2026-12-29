@@ -14,17 +14,28 @@ const ok = () => process.stdout.write(`${JSON.stringify({ id: "cli:test", result
 
 if (args[0] === "status" && args[1] === "--json") {
 	const socket = process.env.FAKE_HERDR_SOCKET;
-	const server = socket
+	const server =
+		socket && !state.offline
+			? {
+					running: true,
+					compatible: process.env.FAKE_HERDR_COMPATIBLE !== "0",
+					protocol: Number(process.env.FAKE_HERDR_PROTOCOL ?? 22),
+					socket,
+					session: process.env.FAKE_HERDR_SERVER_SESSION || null,
+				}
+			: { running: false };
+	process.stdout.write(`${JSON.stringify({ server })}\n`);
+} else if (args[0] === "api" && args[1] === "snapshot" && (state.offline || state.failure)) {
+	const failure = state.offline
 		? {
-				running: true,
-				compatible: process.env.FAKE_HERDR_COMPATIBLE !== "0",
-				protocol: Number(process.env.FAKE_HERDR_PROTOCOL ?? 22),
-				socket,
-				session: process.env.FAKE_HERDR_SERVER_SESSION || null,
+				code: "server_not_running",
+				message:
+					"no herdr server is running at /home/example/.config/herdr/herdr.sock; run herdr to start or attach it",
 			}
-		: { running: false };
-	process.stdout.write(`${JSON.stringify({ server })}
-`);
+		: state.failure;
+	process.stdout.write(JSON.stringify({ id: "cli:test", error: failure }));
+	process.stdout.write("\n");
+	process.exit(1);
 } else if (args[0] === "api" && args[1] === "snapshot") {
 	// A named agent row may be added by the test; the snapshot is otherwise returned verbatim.
 	process.stdout.write(

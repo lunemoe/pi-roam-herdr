@@ -23,6 +23,7 @@ import { FileLinks } from "@earendil-works/pi-roam/v1/web/files";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useHerdrState } from "./alerts.ts";
+import { ConnectionNotice } from "./connection-view.tsx";
 import { CoreView } from "./core-view.tsx";
 import { Deliveries } from "./delivery-view.tsx";
 import { Diagnostics } from "./diagnostics.tsx";
@@ -52,7 +53,7 @@ import { SessionJobs } from "./session-jobs.tsx";
 import { Terminal } from "./terminal.tsx";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 import { useMaximize } from "./use-maximize.ts";
-import { postJson } from "./use-poll.ts";
+import { connectionProblem, postJson } from "./use-poll.ts";
 
 type Props = SidePartProps<string | undefined>;
 export function HerdrPaneView(props: Props) {
@@ -103,7 +104,14 @@ function Panel({ session, conversation, route }: Props) {
 			observer.disconnect();
 		};
 	}, []);
-	const { body, error, refresh } = useHerdrState(visible);
+	const { body, error, problem: snapshotProblemState, refresh } = useHerdrState(visible);
+	const snapshotProblem = snapshotProblemState ?? (error ? connectionProblem(new Error(error)) : undefined);
+	const failureText = (err: unknown) => {
+		const info = connectionProblem(err);
+		if (info.kind === "offline") return t("offlineTitleLost");
+		if (info.kind === "auth") return info.reason === "forbidden" ? t("authForbiddenTitle") : t("authSignInTitle");
+		return err instanceof Error ? err.message : String(err);
+	};
 	const snapshot: HerdrSnapshot = body?.snapshot ?? {};
 	const target = parseRunRoute(route.value);
 	const selected = selectPane(snapshot, session, target.terminal, conversation);
@@ -246,7 +254,7 @@ function Panel({ session, conversation, route }: Props) {
 			}
 			refresh.current();
 		} catch (err) {
-			setProblem(String(err instanceof Error ? err.message : err));
+			setProblem(failureText(err));
 		} finally {
 			setBusy(undefined);
 		}
@@ -266,7 +274,7 @@ function Panel({ session, conversation, route }: Props) {
 			await postJson(CONTROL_PATH, { pane: selected.pane_id, terminal: selected.terminal_id, action });
 			refresh.current();
 		} catch (err) {
-			if (current.current === key) setProblem(err instanceof Error ? err.message : String(err));
+			if (current.current === key) setProblem(failureText(err));
 		} finally {
 			setBusy(undefined);
 		}
@@ -285,7 +293,7 @@ function Panel({ session, conversation, route }: Props) {
 			refresh.current();
 		} catch (err) {
 			closeMenu("button");
-			setProblem(err instanceof Error ? err.message : String(err));
+			setProblem(failureText(err));
 		} finally {
 			setBusy(undefined);
 		}
@@ -542,9 +550,9 @@ function Panel({ session, conversation, route }: Props) {
 						))}
 					</section>
 				)}
-				{(problem || (error && selected)) && (
+				{problem && !snapshotProblem && (
 					<div role="alert" className={s.alert}>
-						<span>{error || problem}</span>
+						<span>{problem}</span>
 						<button
 							type="button"
 							onClick={() => {
@@ -552,9 +560,12 @@ function Panel({ session, conversation, route }: Props) {
 								refresh.current();
 							}}
 						>
-							{error ? t("retry") : t("close")}
+							{t("close")}
 						</button>
 					</div>
+				)}
+				{snapshotProblem && selected && (
+					<ConnectionNotice problem={snapshotProblem} hadBody={!!body} onRetry={reconnect} banner />
 				)}
 				<div className={s.stage} data-split={split ? (width < (rail ? 940 : 660) ? "stack" : "row") : undefined}>
 					<div className={s.primary}>
@@ -576,45 +587,36 @@ function Panel({ session, conversation, route }: Props) {
 								<span className={s.mark}>
 									<HerdrMark />
 								</span>
-								{error && (
+								{snapshotProblem ? (
+									<ConnectionNotice problem={snapshotProblem} hadBody={!!body} onRetry={reconnect} />
+								) : (
 									<>
-										<span>{error}</span>
-										<button type="button" onClick={reconnect}>
-											{t("retry")}
-										</button>
+										<strong>
+											{!body || awaiting ? t("connecting") : route.value ? t("gone") : t("empty")}
+										</strong>
+										{body &&
+											!awaiting &&
+											(snapshot.panes?.length ? (
+												<button
+													type="button"
+													onClick={() =>
+														rail
+															? root.current?.querySelector<HTMLInputElement>("nav input")?.focus()
+															: toggle("switch")
+													}
+												>
+													{t("select")}
+												</button>
+											) : (
+												<>
+													<span>{t("newHint")}</span>
+													<button type="button" onClick={() => toggle("new")}>
+														{t("workspace")}
+													</button>
+												</>
+											))}
 									</>
 								)}
-								<strong>
-									{error
-										? t("stale")
-										: !body || awaiting
-											? t("connecting")
-											: route.value
-												? t("gone")
-												: t("empty")}
-								</strong>
-								{body &&
-									!error &&
-									!awaiting &&
-									(snapshot.panes?.length ? (
-										<button
-											type="button"
-											onClick={() =>
-												rail
-													? root.current?.querySelector<HTMLInputElement>("nav input")?.focus()
-													: toggle("switch")
-											}
-										>
-											{t("select")}
-										</button>
-									) : (
-										<>
-											<span>{t("newHint")}</span>
-											<button type="button" onClick={() => toggle("new")}>
-												{t("workspace")}
-											</button>
-										</>
-									))}
 							</div>
 						)}
 					</div>

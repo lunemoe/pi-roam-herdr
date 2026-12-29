@@ -35,7 +35,7 @@ import { terminalMessages } from "./terminal-messages.ts";
 import { liveSize, type ObserverSize, observerSize, sameSize } from "./terminal-size.ts";
 import type { HerdrPane } from "./types.ts";
 import { useLive } from "./use-live.ts";
-import { postJson, usePoll } from "./use-poll.ts";
+import { connectionProblem, postJson, usePoll } from "./use-poll.ts";
 
 /** The keys offered as buttons: Herdr's key names and what a person reads. */
 const KEY_BUTTONS: readonly (readonly [string, string])[] = [
@@ -195,6 +195,7 @@ export function Terminal({
 	const {
 		body,
 		error: pollError,
+		problem: pollProblem,
 		refresh,
 	} = usePoll(
 		`${PANE_PATH}?pane=${encodeURIComponent(id)}&source=recent&lines=500&format=ansi${pane.terminal_id ? `&terminal=${encodeURIComponent(pane.terminal_id)}` : ""}`,
@@ -202,6 +203,19 @@ export function Terminal({
 		visible && !disconnected && !showLive,
 	);
 	const error = showLive ? "" : pollError;
+	const pollTitle = showLive
+		? ""
+		: pollProblem?.kind === "offline"
+			? t("offlineTitleLost")
+			: pollProblem?.kind === "auth"
+				? pollProblem.reason === "forbidden"
+					? t("authForbiddenTitle")
+					: t("authSignInTitle")
+				: error
+					? t("errorTitle")
+					: "";
+	const pollFailure =
+		!showLive && (!!error || !!pollProblem) ? (pollProblem ?? connectionProblem(new Error(error))) : undefined;
 	const latest = String(body?.text ?? "");
 	const [frozen, setFrozen] = useState<ReturnType<typeof parseAnsi>>();
 	const recent = useMemo(() => parseAnsi(latest), [latest]);
@@ -496,11 +510,17 @@ export function Terminal({
 						</button>
 					</output>
 				)}
-				{(error || failure) && (
+				{(pollFailure || failure) && (
 					<div className={s.alert} role="alert">
 						<ErrorIcon />
 						<span>
-							{failure || error} {failure && t("delivery")}
+							{failure ? (
+								<>
+									{failure} {t("delivery")}
+								</>
+							) : (
+								pollTitle || t("errorTitle")
+							)}
 						</span>
 						<button
 							type="button"

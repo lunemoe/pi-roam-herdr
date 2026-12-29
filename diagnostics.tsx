@@ -6,7 +6,7 @@ import s from "./panel.module.css";
 /** Only snapshot metadata, even if the active terminal contains private output. */
 export function Diagnostics({ onClose }: { onClose: () => void }) {
 	const { t } = useMessages(messages);
-	const { body, error, refresh } = useHerdrState(true);
+	const { body, error, problem, refresh } = useHerdrState(true);
 	const health = useSnapshotHealth();
 	const panes = body?.snapshot.panes ?? [];
 	const jobs = panes.flatMap((p) => (p.lastRun ? [p.lastRun.state] : []));
@@ -39,7 +39,13 @@ export function Diagnostics({ onClose }: { onClose: () => void }) {
 			<output data-error={!!error}>
 				{t("snapshotHealth")} · {t(error ? "connectionDown" : body ? "connectionOK" : "connecting")}
 			</output>
-			{error && <p>{error}</p>}
+			{error && (
+				<details className={s.diagnosticError}>
+					<summary>{t("diagnosticDetails")}</summary>
+					<p>{error}</p>
+					{problem?.code && <code>{problem.code}</code>}
+				</details>
+			)}
 			<dl>
 				{rows.map(([label, value]) => (
 					<div key={label}>
