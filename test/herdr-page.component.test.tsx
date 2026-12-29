@@ -16,7 +16,7 @@ import {
 	SessionParts,
 	SessionSideProvider,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { fireEvent, waitFor } from "@testing-library/dom";
+import { fireEvent, waitFor, within } from "@testing-library/dom";
 import { useState } from "react";
 import { HerdrPane } from "../contract.web.ts";
 import { INPUT_PATH, STATE_PATH } from "../paths.ts";
@@ -32,6 +32,7 @@ import {
 	ownerToken,
 	patchHerdrSnapshot,
 	recordFailure,
+	recordRecheckRuns,
 	recordUncollected,
 	removePane,
 	sendHerdrEvent,
@@ -795,6 +796,102 @@ it("reviews a recheck with its original ID, command and directory without leakin
 	);
 });
 
+it("records a failed run, links rechecks and separates passing from owner acceptance", async () => {
+	const { page, session } = await preparedPage();
+	await recordRecheckRuns();
+	page.render(<HerdrPaneHost session={session} />);
+	await page.user.click(await page.screen.findByRole("button", { name: /npm run verify/ }, WAIT));
+	const failedArticle = () => {
+		const element = document.querySelector<HTMLElement>('[data-run="run-failed"]');
+		assert.ok(element, "failed run is listed");
+		return element;
+	};
+	const caseElement = () => {
+		const element = document.querySelector<HTMLElement>("[data-case]");
+		assert.ok(element, "recheck case is shown");
+		return element;
+	};
+	await waitFor(() => assert.ok(failedArticle()), WAIT);
+	await page.user.click(within(failedArticle()).getByRole("button", { name: "Record failure evidence" }));
+	await waitFor(() => {
+		const item = caseElement();
+		assert.equal(item.getAttribute("data-status"), "awaiting");
+		assert.ok(item.textContent?.includes("Awaiting recheck"));
+		assert.ok(item.textContent?.includes("boom: expected 2"));
+		assert.ok(item.textContent?.includes("main@aaaaaaa"));
+		assert.ok(within(item).getByRole("button", { name: "app.js:12" }), "line evidence becomes a Pi Files button");
+		assert.equal(within(item).queryByRole("button", { name: /no-line/ }), null, "paths without lines stay text");
+	}, WAIT);
+	assert.ok(failedArticle().textContent?.includes("Recorded for recheck"));
+	const select = (await page.screen.findByRole(
+		"combobox",
+		{ name: "Later run in this shell" },
+		WAIT,
+	)) as HTMLSelectElement;
+	fireEvent.change(select, { target: { value: "run-pass" } });
+	await page.user.click(await page.screen.findByRole("button", { name: "Link as recheck" }, WAIT));
+	await waitFor(() => {
+		const item = caseElement();
+		assert.equal(item.getAttribute("data-status"), "recheck-passed");
+		assert.ok(item.textContent?.includes("Recheck passed · awaiting owner confirmation"));
+		assert.ok(item.textContent?.includes("branch main → fix"));
+		assert.ok(item.textContent?.includes("commit aaaaaaa → ccccccc"));
+		assert.equal(item.querySelector("[data-check='run-pass']")?.getAttribute("data-passed"), "true");
+	}, WAIT);
+	assert.ok(page.screen.getByRole("button", { name: "Owner confirms resolved" }));
+	assert.equal(document.querySelector("[data-case]")?.getAttribute("data-status"), "recheck-passed");
+	await page.user.click(page.screen.getByRole("button", { name: "Owner confirms resolved" }));
+	await waitFor(() => {
+		assert.equal(caseElement().getAttribute("data-status"), "accepted");
+		assert.ok(caseElement().textContent?.includes("Owner confirmed resolved"));
+	}, WAIT);
+	assert.equal(page.screen.queryByRole("button", { name: "Owner confirms resolved" }), null);
+	await page.user.click(await page.screen.findByRole("button", { name: "Reopen for review" }, WAIT));
+	await waitFor(() => assert.equal(caseElement().getAttribute("data-status"), "recheck-passed"), WAIT);
+	await page.user.click(await page.screen.findByRole("button", { name: "Link as recheck" }, WAIT));
+	await waitFor(() => {
+		const item = caseElement();
+		assert.equal(item.getAttribute("data-status"), "recheck-failed");
+		assert.ok(item.textContent?.includes("Recheck still fails"));
+		assert.ok(item.textContent?.includes("commit aaaaaaa → bbbbbbb"));
+		assert.equal(page.screen.queryByRole("button", { name: "Owner confirms resolved" }), null);
+	}, WAIT);
+	assert.equal(
+		(await herdrCalls()).some(
+			([group, action]) => group === "pane" && ["run", "send-text", "send-keys", "close"].includes(action),
+		),
+		false,
+	);
+});
+
+it("shows an explicit unknown Git state for older runs and still requires owner confirmation", async () => {
+	const { page, session } = await preparedPage();
+	await recordRecheckRuns({ git: false });
+	page.render(<HerdrPaneHost session={session} />);
+	await page.user.click(await page.screen.findByRole("button", { name: /npm run verify/ }, WAIT));
+	const failedArticle = () => {
+		const element = document.querySelector<HTMLElement>('[data-run="run-failed"]');
+		assert.ok(element);
+		return element;
+	};
+	await waitFor(() => assert.ok(failedArticle()), WAIT);
+	await page.user.click(within(failedArticle()).getByRole("button", { name: "Record failure evidence" }));
+	await waitFor(() => {
+		const item = document.querySelector<HTMLElement>("[data-case]");
+		assert.ok(item?.textContent?.includes("Git unavailable: no Git snapshot was recorded for this run"));
+	}, WAIT);
+	await page.user.click(await page.screen.findByRole("button", { name: "Link as recheck" }, WAIT));
+	await waitFor(() => {
+		const item = document.querySelector<HTMLElement>("[data-case]");
+		assert.equal(item?.getAttribute("data-status"), "recheck-passed");
+		assert.ok(
+			item?.textContent?.includes(
+				"Git state unavailable; cannot tell what changed between runs (failure record: no Git snapshot was recorded for this run; recheck: no Git snapshot was recorded for this run)",
+			),
+		);
+	}, WAIT);
+	assert.ok(page.screen.getByRole("button", { name: "Owner confirms resolved" }));
+});
 it("filters session jobs and gives up one result only after owner confirmation", async () => {
 	const { page, session } = await preparedPage();
 	const id = await recordUncollected();

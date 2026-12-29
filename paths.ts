@@ -47,5 +47,8 @@ export const DISCARD_PATH = herdrPlugin.route("discard");
 /** Owner-only local command history, bound to a pane and its stable terminal. */
 export const RUNS_PATH = herdrPlugin.route("runs");
 
+/** Owner-only failure evidence and linked rechecks for one conversation. */
+export const RECHECK_PATH = herdrPlugin.route("recheck");
+
 /** POST { pane, terminal, action: "take" | "release" }. */
 export const CONTROL_PATH = herdrPlugin.route("control");

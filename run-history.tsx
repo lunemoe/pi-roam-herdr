@@ -20,6 +20,9 @@ import { INTERRUPT_PATH, RUNS_PATH } from "./paths.ts";
 import { quoteText } from "./preferences.ts";
 import type { Quote } from "./quote-review.tsx";
 import { earlierRuns } from "./recheck.ts";
+import { recheckMessages } from "./recheck-messages.ts";
+import { parseGitEvidence } from "./recheck-model.ts";
+import { RecheckPanel, useRechecks } from "./recheck-view.tsx";
 import { useRunFilter } from "./run-filter.tsx";
 import s from "./run-history.module.css";
 import { runMessages } from "./run-messages.ts";
@@ -48,6 +51,7 @@ function readRuns(value: unknown): RunInfo[] {
 		if (typeof r.id !== "string" || seen.has(r.id)) continue;
 		if (typeof r.command !== "string" || typeof r.state !== "string" || !STATES.has(r.state)) continue;
 		if (typeof r.startedAt !== "number" || !Number.isFinite(new Date(r.startedAt).getTime())) continue;
+		const git = parseGitEvidence(r.git);
 		seen.add(r.id);
 		runs.push({
 			id: r.id,
@@ -63,6 +67,7 @@ function readRuns(value: unknown): RunInfo[] {
 			output: typeof r.output === "string" ? r.output : "",
 			skipped:
 				typeof r.skipped === "number" && Number.isFinite(r.skipped) && r.skipped > 0 ? Math.floor(r.skipped) : 0,
+			...(git ? { git } : {}),
 		});
 	}
 	return runs.sort((a, b) => b.startedAt - a.startedAt);
@@ -129,6 +134,7 @@ function Interrupt({ pane, runId, refresh }: { pane: HerdrPane; runId: string; r
 export function RunHistory({
 	canInterrupt,
 	originSession,
+	conversation,
 	runId,
 	clearRun,
 	openFile,
@@ -139,6 +145,7 @@ export function RunHistory({
 	pane: HerdrPane;
 	canInterrupt?: boolean;
 	originSession?: SessionId;
+	conversation?: string;
 	runId?: string;
 	clearRun?: () => void;
 	openFile?: (path: string, line?: number, origin?: Element) => void;
@@ -146,6 +153,7 @@ export function RunHistory({
 	quote?: Quote;
 }) {
 	const { t } = useMessages(runMessages);
+	const { t: rt } = useMessages(recheckMessages);
 	const { t: ui } = useMessages(messages);
 	const listId = useId();
 	const [open, setOpen] = useState(!!runId);
@@ -165,6 +173,9 @@ export function RunHistory({
 		visible && !!terminal && (open || !!revision),
 	);
 	const runs = useMemo(() => readRuns(body?.runs), [body]);
+	const canTrack = visible && !!originSession && !!conversation && !!terminal;
+	const recheck = useRechecks(originSession, conversation, canTrack);
+	const recordedRuns = useMemo(() => new Set(recheck.cases.map((item) => item.failure.runId)), [recheck.cases]);
 	const filter = useRunFilter(runs);
 	const match = useRef<HTMLElement>(null);
 	const matchId = filter.current?.id;
@@ -237,6 +248,18 @@ export function RunHistory({
 				</button>
 			</div>
 			{open && body?.summary !== true && (runs.length > 1 || filter.active) && filter.controls}
+			{open && body?.summary !== true && (recheck.cases.length > 0 || recheck.error) && (
+				<RecheckPanel
+					cases={recheck.cases}
+					runs={runs}
+					busy={recheck.busy}
+					error={recheck.error}
+					act={recheck.act}
+					openFile={openFile}
+					pane={pane.pane_id}
+					terminal={terminal}
+				/>
+			)}
 			{open && body?.summary !== true && (
 				<div className={s.list} id={listId}>
 					{ordered.map((run) => {
@@ -330,6 +353,30 @@ export function RunHistory({
 											{ui("diagnose")}
 										</button>
 									)}
+									{canTrack &&
+										failed &&
+										run.exitCode !== null &&
+										run.exitCode !== 0 &&
+										run.cwd &&
+										(recordedRuns.has(run.id) ? (
+											<span className={s.tracked}>{rt("recorded")}</span>
+										) : (
+											<button
+												type="button"
+												className={s.quote}
+												disabled={!!recheck.busy}
+												onClick={() =>
+													void recheck.act({
+														action: "record",
+														pane: pane.pane_id,
+														terminal,
+														runId: run.id,
+													})
+												}
+											>
+												{rt("recordFailure")}
+											</button>
+										))}
 									{quote && originSession && failed && run.cwd && (
 										<button
 											type="button"

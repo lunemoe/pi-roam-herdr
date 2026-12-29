@@ -575,6 +575,7 @@ function Panel({ session, conversation, route }: Props) {
 								key={`${selected.pane_id}/${key}`}
 								pane={selected}
 								originSession={belongs(selected, session) ? session : undefined}
+								conversation={conversation}
 								runId={target.runId}
 								clearRun={() => route.replace(key)}
 								{...{ size, wrap, find, visible, files, quote, quoteRequest }}

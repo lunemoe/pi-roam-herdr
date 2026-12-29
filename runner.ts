@@ -4,8 +4,10 @@ import { link, lstat, mkdir, mkdtemp, open, readFile, readlink, rename, rm, stat
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { captureGit } from "./git-state.ts";
 import { type HerdrPane, herdrPrefix } from "./herdr-cli.ts";
 import { isInputRejected } from "./pane-input.ts";
+import type { GitEvidence } from "./recheck-model.ts";
 import { runSummary, type ShellRunSummary, stripAnsi, truncateTail } from "./shell.ts";
 import { withShellOpenLock } from "./shell-open-lock.ts";
 import type { RunInfo } from "./types.ts";
@@ -305,7 +307,11 @@ export async function latestRunSummary(pane: HerdrPane): Promise<OwnerSummary | 
 // Publish before removing pending. A reader sees either version and deduplicates by run id.
 async function archive(root: string, dir: string, ended?: "exited" | "interrupted", discarded = false) {
 	if (process.env.PI_HERDR_HISTORY === "0") return;
-	const record = { ...(await describeRun(dir, ended ?? "completed")), ...(discarded ? { discarded: true } : {}) };
+	const described = await describeRun(dir, ended ?? "completed");
+	const git = await captureGit(described.cwd).catch(
+		(): GitEvidence => ({ state: "unavailable", reason: "failed", observedAt: Date.now() }),
+	);
+	const record = { ...described, git, ...(discarded ? { discarded: true } : {}) };
 	const saved = (await history(root)).filter((r) => r.id !== record.id);
 	// A previous worker may have died before publishing its staging file.
 	const staging = join(dir, `history-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);

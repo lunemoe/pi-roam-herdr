@@ -55,11 +55,14 @@ import {
 	LINK_PATH,
 	MANAGE_PATH,
 	PANE_PATH,
+	RECHECK_PATH,
 	RUNS_PATH,
 	STATE_PATH,
 } from "./paths.ts";
 import { herdrPlugin } from "./plugin.ts";
 import { ProjectLayouts } from "./project-settings.ts";
+import { ownerRecheck } from "./recheck-ops.ts";
+import { listRechecks } from "./recheck-store.ts";
 import { interruptibleRun, latestRunSummary, recentRuns } from "./runner.ts";
 import { HerdrActivity, HerdrAppearance, HerdrNotify, HerdrPins } from "./settings.ts";
 import { isShellName } from "./shell.ts";
@@ -456,6 +459,33 @@ export default defineFacet((host, self) => {
 							return json({ ok: true, runs });
 						} catch (error) {
 							return json(requestErrorBody(error));
+						}
+					},
+				},
+				/** Owner-only failure evidence and linked rechecks for one conversation. */
+				[`GET ${RECHECK_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const session = request.query.get("session");
+						const conversation = request.query.get("conversation");
+						if (!validText(session, 256) || !validText(conversation, 256)) return { kind: "error", status: 400 };
+						try {
+							return json({ ok: true, cases: await listRechecks({ session, conversation }) });
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
+				[`POST ${RECHECK_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const data = await request.json(16384).catch(() => null);
+						if (!data || typeof data !== "object") return { kind: "error", status: 400 };
+						try {
+							const value = await ownerRecheck(data as Record<string, unknown>);
+							return json({ ok: true, ...("removed" in value ? { removed: value.removed } : { case: value }) });
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
 						}
 					},
 				},

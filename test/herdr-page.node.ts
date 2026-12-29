@@ -180,6 +180,66 @@ export async function recordFailure() {
 		]),
 	);
 }
+
+/** A retained failure and later runs in the isolated test shell, with recorded Git snapshots unless disabled. */
+export async function recordRecheckRuns(options: { git?: boolean } = {}) {
+	const { ensureShellDirectory } = await import("../runner.ts");
+	const { snapshot } = JSON.parse(readFileSync(process.env.FAKE_HERDR_STATE!, "utf8"));
+	const root = await ensureShellDirectory(snapshot.panes[1]);
+	const now = Date.now();
+	const base = { command: "npm run verify", state: "completed", cwd: "/work/package", skipped: 0 };
+	const git = (branch: string, commit: string, digest: string, at: number) =>
+		options.git === false
+			? {}
+			: {
+					git: {
+						state: "repo",
+						worktree: "/work/package",
+						branch,
+						commit: commit.repeat(40),
+						dirty: false,
+						statusDigest: digest,
+						observedAt: at,
+					},
+				};
+	const failOutput =
+		"starting check\n" +
+		"Error: boom: expected 2\n" +
+		"    at check (/work/package/src/app.js:12:4)\n" +
+		"Error at /work/package/src/no-line.ts\n";
+	writeFileSync(
+		join(root, "history.json"),
+		JSON.stringify([
+			{
+				...base,
+				...git("fix", "c", "status-c", now - 500),
+				id: "run-pass",
+				startedAt: now - 1000,
+				finishedAt: now - 600,
+				exitCode: 0,
+				output: "ok",
+			},
+			{
+				...base,
+				...git("main", "b", "status-b", now - 1500),
+				id: "run-retry",
+				startedAt: now - 2500,
+				finishedAt: now - 1600,
+				exitCode: 1,
+				output: failOutput,
+			},
+			{
+				...base,
+				...git("main", "a", "status-a", now - 3500),
+				id: "run-failed",
+				startedAt: now - 4500,
+				finishedAt: now - 3600,
+				exitCode: 1,
+				output: failOutput,
+			},
+		]),
+	);
+}
 export async function recordUncollected() {
 	const { ensureShellDirectory, runCommand } = await import("../runner.ts");
 	const { snapshot } = JSON.parse(readFileSync(process.env.FAKE_HERDR_STATE!, "utf8"));

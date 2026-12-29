@@ -58,6 +58,7 @@ type Props = {
 	monitor?: boolean;
 	reconnect?: number;
 	originSession?: SessionId;
+	conversation?: string;
 	runId?: string;
 	clearRun?: () => void;
 	files: ReturnType<typeof useHerdrFiles>;
@@ -119,6 +120,7 @@ export function Terminal({
 	monitor = false,
 	reconnect = 0,
 	originSession,
+	conversation,
 	runId,
 	clearRun,
 	files,
@@ -400,6 +402,7 @@ export function Terminal({
 						canInterrupt={pane.supportsInterrupt && !monitor && !disconnected && visible}
 						key={runId}
 						originSession={originSession}
+						conversation={conversation}
 						pane={pane}
 						visible={visible}
 						quote={monitor ? undefined : quote}

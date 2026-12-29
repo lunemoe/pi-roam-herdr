@@ -25,8 +25,10 @@ import {
 	LINK_PATH,
 	MANAGE_PATH,
 	PANE_PATH,
+	RECHECK_PATH,
 	STATE_PATH,
 } from "../paths.ts";
+import { ensureShellDirectory } from "../runner.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -65,7 +67,9 @@ if (args[0] === "api" && args[1] === "snapshot" && process.env.FAKE_OFFLINE === 
 } else if (args[0] === "status" && args[1] === "--json") {
 	process.stdout.write(JSON.stringify({ server: { running: true, compatible: true, protocol: 22, socket: process.env.FAKE_OUT+".sock" } }));
 } else if (args[0] === "api" && args[1] === "snapshot") {
-	process.stdout.write(JSON.stringify({ id: "cli:1", result: { snapshot: { version: "test", workspaces: [{ workspace_id: "w1", label: "One" }], tabs: [{ tab_id: "w1:t1", workspace_id: "w1", label: "Main" }], panes: [{ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_1" }] } } }));
+	const panes = [{ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_1" }];
+	if (process.env.FAKE_EXTRA_PANE === "1") panes.push({ pane_id: "w1:p9", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_9", tokens: { pi_roam_session: "session:test", pi_roam_shell: "ci" } });
+	process.stdout.write(JSON.stringify({ id: "cli:1", result: { snapshot: { version: "test", workspaces: [{ workspace_id: "w1", label: "One" }], tabs: [{ tab_id: "w1:t1", workspace_id: "w1", label: "Main" }], panes } } }));
 } else if (args[0] === "workspace" && args[1] === "create" && args.includes("broken")) {
 	process.stdout.write(JSON.stringify({ id: "cli:1", error: { code: "bad_label", message: "label refused" } }));
 } else if (args[0] === "workspace" && args[1] === "create") {
@@ -145,6 +149,7 @@ async function calls(): Promise<string[][]> {
 
 const routes = [
 	{ method: "GET", path: `${DELIVERY_PATH}?session=example&conversation=1` },
+	{ method: "GET", path: `${RECHECK_PATH}?session=session:test&conversation=1` },
 	{
 		method: "POST",
 		path: DELIVERY_PATH,
@@ -843,6 +848,121 @@ it("requires the owner and an exact session shell identity for discard", async (
 	assert.equal((await post({ ...request, runId: "../pending" }, ownerToken)).status, 400);
 	assert.equal((await (await post(request, ownerToken)).json()).ok, false);
 	assert.deepEqual(await calls(), []);
+});
+
+it("records failure evidence, links a passing recheck and lets only the owner confirm it", async (t) => {
+	process.env.FAKE_EXTRA_PANE = "1";
+	t.after(() => {
+		delete process.env.FAKE_EXTRA_PANE;
+	});
+	const pane = {
+		pane_id: "w1:p9",
+		terminal_id: "term_9",
+		workspace_id: "w1",
+		tab_id: "w1:t1",
+		tokens: { pi_roam_session: "session:test", pi_roam_shell: "ci" },
+	};
+	const root = await ensureShellDirectory(pane);
+	const now = Date.now();
+	await writeFile(
+		join(root, "history.json"),
+		JSON.stringify([
+			{
+				id: "run-pass",
+				conversation: "1",
+				command: "npm test",
+				cwd: "/work/package",
+				state: "completed",
+				startedAt: now - 1000,
+				finishedAt: now - 900,
+				exitCode: 0,
+				output: "ok",
+				skipped: 0,
+				git: {
+					state: "repo",
+					worktree: "/work/package",
+					branch: "fix",
+					commit: "b".repeat(40),
+					dirty: false,
+					statusDigest: "s2",
+					observedAt: now - 900,
+				},
+			},
+			{
+				id: "run-failed",
+				conversation: "1",
+				command: "npm test",
+				cwd: "/work/package",
+				state: "completed",
+				startedAt: now - 5000,
+				finishedAt: now - 4000,
+				exitCode: 1,
+				output: "SECRET-FULL-OUTPUT\nError: boom\n    at check (/work/package/src/app.ts:12:4)\n",
+				skipped: 0,
+				git: {
+					state: "repo",
+					worktree: "/work/package",
+					branch: "main",
+					commit: "a".repeat(40),
+					dirty: false,
+					statusDigest: "s1",
+					observedAt: now - 4000,
+				},
+			},
+		]),
+	);
+	const post = (body: unknown, token = ownerToken) =>
+		call(RECHECK_PATH, { method: "POST", body: JSON.stringify(body) }, token);
+	const scope = { session: "session:test", conversation: "1" };
+	const source = { pane: "w1:p9", terminal: "term_9" };
+	assert.equal((await post({ action: "record", ...scope, ...source, runId: "run-failed" }, "")).status, 401);
+	assert.equal((await post({ action: "record", ...scope, ...source, runId: "run-failed" }, otherToken)).status, 403);
+	assert.equal((await call(RECHECK_PATH, { method: "POST", body: "null" }, ownerToken)).status, 400);
+	assert.equal((await call(`${RECHECK_PATH}?session=session:test`, {}, ownerToken)).status, 400);
+	const malformed = await (await post({ action: "record", session: "session:test", conversation: "1" })).json();
+	assert.equal(malformed.ok, false);
+	assert.equal((await (await post({ action: "record", ...scope, ...source, runId: "run-pass" })).json()).ok, false);
+	assert.equal(
+		(await (await post({ action: "record", ...scope, ...source, runId: "run-failed", conversation: "2" })).json()).ok,
+		false,
+	);
+	assert.equal(
+		(
+			await (
+				await post({ action: "record", ...scope, ...source, runId: "run-failed", session: "session:other" })
+			).json()
+		).ok,
+		false,
+	);
+	const recordedResponse = await post({ action: "record", ...scope, ...source, runId: "run-failed" });
+	const recordedText = await recordedResponse.text();
+	assert.doesNotMatch(recordedText, /SECRET-FULL-OUTPUT/);
+	const recorded = JSON.parse(recordedText);
+	assert.equal(recorded.ok, true);
+	const id = recorded.case.id;
+	assert.equal(recorded.case.failure.exitCode, 1);
+	assert.ok(recorded.case.failure.errors.some((line: string) => line.includes("Error: boom")));
+	assert.deepEqual(recorded.case.failure.locations, [{ path: "/work/package/src/app.ts", line: 12 }]);
+	assert.equal((await (await post({ action: "record", ...scope, ...source, runId: "run-failed" })).json()).ok, false);
+	assert.equal((await (await post({ action: "accept", ...scope, caseId: id })).json()).ok, false);
+	const linked = await (await post({ action: "link", ...scope, ...source, caseId: id, runId: "run-pass" })).json();
+	assert.equal(linked.ok, true);
+	assert.equal(linked.case.checks.length, 1);
+	assert.equal(linked.case.decision, undefined);
+	const accepted = await (await post({ action: "accept", ...scope, caseId: id })).json();
+	assert.equal(accepted.ok, true);
+	assert.equal(accepted.case.decision.checkRunId, "run-pass");
+	const listed = await (await call(`${RECHECK_PATH}?session=session:test&conversation=1`, {}, ownerToken)).json();
+	assert.equal(listed.ok, true);
+	assert.equal(listed.cases.length, 1);
+	assert.equal(listed.cases[0].id, id);
+	const other = await (await call(`${RECHECK_PATH}?session=session:test&conversation=2`, {}, ownerToken)).json();
+	assert.deepEqual(other.cases, []);
+	const callsNow = await calls();
+	assert.ok(
+		!callsNow.some((args) => args[0] === "pane" && ["run", "send-text", "send-keys", "close"].includes(args[1])),
+	);
+	await rm(join(root, "history.json"), { force: true });
 });
 
 it("reports a stopped Herdr as a structured offline error and keeps owner refusals distinct", async () => {

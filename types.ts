@@ -1,5 +1,7 @@
 // Shapes of the Herdr snapshot and its rows. Browser-safe: no Node imports.
 
+import type { GitEvidence } from "./recheck-model.ts";
+
 /** A Herdr workspace, as the snapshot and the list commands give it. */
 export type HerdrWorkspace = {
 	readonly workspace_id: string;
@@ -109,4 +111,6 @@ export type RunInfo = {
 	readonly exitCode: number | null;
 	readonly output: string;
 	readonly skipped: number;
+	/** Git state observed when the run was archived; absent in older history records. */
+	readonly git?: GitEvidence;
 };
