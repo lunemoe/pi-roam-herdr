@@ -39,7 +39,7 @@ Press the Herdr icon in the conversation composer, run **Open Herdr** in the com
 - **Inspect files.** For local Herdr with access to This device, click the folder in the status row or use the file icon when output includes paths such as `src/main.ts:14:9`. Pi Files can reveal the line when its link provider is available on that machine. The fallback opens the file. Remote Herdr targets skip local file links.
 - **Type directly.** Click or tap the screen and type. Arrow keys, Esc, Tab, Enter, Ctrl combinations and IME input go to the pane. Shift+Tab leaves it. There is no second terminal composer: the screen is the input. Use **Keys** in the status row to toggle touch/extra keys. A multiline paste opens a review sheet first; confirm with **Insert into terminal** to send the text literally, without an added Enter.
 - **Copy, quote and inspect.** Select text on the screen to copy it with your browser. **Copy output** copies the displayed plain text. **Quote in Pi** puts selected or recent output into the Pi conversation draft, not into the terminal. **Find in output** searches the screen; **History** reads up to 500 recent lines. Scroll up to pause updates, then choose **Jump to latest**. Click the folder or file icon to open local paths in Pi Files.
-- **Read output and recover.** Scroll up to pause updates, then choose **Jump to latest**. **History** and **Find in output** read up to 500 recent lines. If delivery fails, inspect the pane, then choose **Resume input**; unsent keys, including a queued Enter, are discarded. Other clients can still change the command line.
+- **Read output and recover.** Scroll up to pause updates, then choose **Jump to latest**. **History** and **Find in output** read up to 500 recent lines. If delivery fails, inspect the pane, then choose **Resume input**; unsent keys, including a queued Enter, are discarded. A pending run left without a `started` marker by a reloaded worker is cleared after a few seconds instead of blocking the shell. Other clients can still change the command line.
 - **Return to the conversation.** When another session tab is shown, the chat button in the Herdr header returns to the transcript without closing Herdr. **Back to chat** is available on narrow panels too. Appearance and per-session pins are saved as Pi Roam personal preferences, available from Pi’s Preferences (Herdr: terminal theme, text size, wrapping) and in the panel’s **Appearance** menu.
 
 With the pane active, search the command palette for **Herdr** to switch panes, find output, create or split, jump to a waiting agent, or review a quote. Commands appear when their targets are available.
@@ -60,7 +60,7 @@ The 12 tools are individually configurable under **Herdr tools**. Shell names be
 
 | Tools | Scope |
 | --- | --- |
-| `open`, `list`, `close` | Create a workspace without changing focus, list this session's shells, or terminate a shell and its processes. |
+| `open`, `list`, `close` | Create a workspace without changing focus, list this session's shells, or terminate a shell and its processes. IDs such as `wA` and `wA:p1` are valid. |
 | `run` | Run a script in a local shell and return combined output, exit code and timeout information. |
 | `send`, `read`, `capture` | Send keys and text, consume output since the previous read, or inspect a screen with scrollback. Agents of one session share the read cursor. |
 | `tree`, `peek`, `focus` | Inspect the configured Herdr session or change focus. |
@@ -74,7 +74,7 @@ const result = await run({ shell: "build", command: "npm test", timeout: 30 });
 return result.timedOut ? await run({ shell: "build", timeout: 120 }) : result;
 ```
 
-`run` sources a private script in the existing shell. Directory changes, variables and functions persist. It captures stdout and stderr in a private temporary directory and returns the last 64,000 UTF-16 code units with ANSI control sequences stripped. Use `send` for interactive programs. Commands such as `exit` or `exec` can terminate or replace the shell before it reports completion.
+`run` sources a private script in the existing shell. Directory changes, variables and functions persist. It captures stdout and stderr in a private temporary directory and returns the last 64,000 UTF-16 code units with ANSI control sequences stripped. Use `send` for interactive programs. A script that runs `exit N` terminates the Herdr pane's shell itself, so the pane disappears and `run` reports `exited: true` instead of an exit code; `exec` can likewise replace the shell. Workspace, tab and pane IDs accept Herdr's alphanumeric allocator (for example `wA:p1`).
 
 A timeout stops waiting. It leaves the job running and retains its temporary files. Omit `command` to wait again without resubmitting. Collect the result before starting another command, which discards a completed pending result. `close` removes the shell's bookkeeping. After an interrupt, Linux can detect Bash returning its standard streams to the PTY. If completion remains uncertain, inspect the pane before using `send` or opening a fresh shell.
 

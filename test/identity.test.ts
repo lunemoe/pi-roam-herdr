@@ -17,6 +17,10 @@ it("matches a pane only with the exact stable terminal id", () => {
 	);
 	assert.ok(PANE_ID.test("w12:p34") && TAB_ID.test("w1:t2") && WORKSPACE_ID.test("w1"));
 	assert.ok(!PANE_ID.test("w1:t1") && !TAB_ID.test("w1:p1"));
+	// Herdr allocates base-36-ish workspace IDs after w9 (wA, wB, …): accept them in every id shape.
+	assert.ok(WORKSPACE_ID.test("wA") && PANE_ID.test("wA:p1") && TAB_ID.test("wA:t2"));
+	assert.ok(PANE_ID.test("wZ:p12") && WORKSPACE_ID.test("w10"));
+	assert.ok(!PANE_ID.test("wA") && !WORKSPACE_ID.test("wA:p1"));
 });
 it("serializes writes for one pane while other panes proceed", async () => {
 	const first = Promise.withResolvers<void>();

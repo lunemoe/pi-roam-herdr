@@ -1,4 +1,11 @@
-## [0.5.0]
+## [0.5.1]
+
+### Fixed
+
+- Accept Herdr's alphanumeric workspace IDs (`wA`, `wZ`, …) in pane, tab and workspace validation, so `run`, `send`, `peek` and `focus` keep working after Herdr passes `w9`.
+- Recover from an abandoned pending run left by a reloaded worker: a pending marker with no `started` file and older than five seconds is cleared instead of blocking the shell forever. Shell bookkeeping is keyed by the stable terminal ID and reused without recreating orphan directories.
+- Stop reporting a quick normal exit as `interrupted: true`: check the status file before probing the prompt, allow an 80 ms settle, and report `exited: true` when the pane disappeared during a run. `exit N` in `run` is documented as terminating the pane's shell.
+- Avoid recreating or leaving private state directories on `read` and `close` when no run has started.
 
 ### Changed
 

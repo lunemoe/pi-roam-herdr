@@ -35,7 +35,7 @@ import { HerdrToolsKind } from "./contract.ts";
 import { errorText, herdr, herdrSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
 import { openShell } from "./open-shell.ts";
 import { PANE_ID, sendPaneInput, serialByKey, validAgent, WORKSPACE_ID } from "./pane-input.ts";
-import { runCommand, shellDirectory } from "./runner.ts";
+import { runCommand, shellDirectory, shellStateDirectory } from "./runner.ts";
 import { checkedShellName, deltaSince, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
@@ -233,14 +233,20 @@ function runTool(session: string): HarnessTool {
 						`shell "${shell}" is busy running ${fg.names.join(", ") || "another program"}; wait for it, or use send to type into it`,
 					);
 			}
-			const result = await runCommand(await shellDirectory(pane), command, (timeout ?? 60) * 1000, (line) =>
-				sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }, terminal),
+			const result = await runCommand(
+				await shellDirectory(pane),
+				command,
+				(timeout ?? 60) * 1000,
+				(line) => sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }, terminal),
+				async () => (await herdrSnapshot(5000)).panes?.some((p) => p.pane_id === pane.pane_id) === true,
 			);
-			const head = result.timedOut
-				? "Timed out. Omit command to collect the result"
-				: result.interrupted
-					? "Interrupted without an exit code"
-					: `Exit code ${result.exitCode}`;
+			const head = result.exited
+				? "The shell exited before reporting an exit code"
+				: result.timedOut
+					? "Timed out. Omit command to collect the result"
+					: result.interrupted
+						? "Interrupted without an exit code"
+						: `Exit code ${result.exitCode}`;
 			return answer(
 				{ shell, ...result },
 				`${head} in shell "${shell}".\n${result.output}`,
@@ -317,7 +323,7 @@ function readTool(session: string): HarnessTool {
 						String(lines ?? 200),
 					])) as string,
 				);
-				const file = join(await shellDirectory(pane), "cursor");
+				const file = join(shellStateDirectory(pane), "cursor");
 				let prev = "";
 				try {
 					prev = await readFile(file, "utf8");
@@ -407,7 +413,7 @@ function closeTool(session: string): HarnessTool {
 		execute: async ({ shell }) => {
 			const { pane } = await resolveShell(session, shell);
 			await herdr(["pane", "close", pane.pane_id]);
-			await rm(await shellDirectory(pane), { recursive: true, force: true });
+			await rm(shellStateDirectory(pane), { recursive: true, force: true });
 			return answer({ closed: shell, pane: pane.pane_id }, `Closed shell "${shell}" (Herdr pane ${pane.pane_id}).`);
 		},
 	});
@@ -452,7 +458,7 @@ function peekTool(): HarnessTool {
 			const from = source ?? "recent";
 			const snapshot = await herdrSnapshot();
 			const pane = agentPane(snapshot, target);
-			const paneLike = /^[A-Za-z0-9_-]+:p\d+$/.test(target);
+			const paneLike = /^[A-Za-z0-9_-]+:p[0-9A-Za-z]+$/.test(target);
 			const text = stripAnsi(
 				(await herdr([
 					paneLike || pane ? "pane" : "agent",
