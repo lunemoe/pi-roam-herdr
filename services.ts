@@ -304,7 +304,8 @@ export async function setServiceForward(root: string, id: string, forward: Servi
 
 // --- process identity and ports (Linux /proc) ---------------------------------------------------------------
 
-type ProcStat = { pgrp: number; sid: number; starttime: string };
+type ProcStat = { state: string; pgrp: number; sid: number; starttime: string };
+const deadState = (state: string): boolean => state === "Z" || state === "X" || state === "x";
 
 /** Parses /proc/<pid>/stat robustly around a comm that may contain spaces or parentheses. */
 function parseStat(raw: string): ProcStat | undefined {
@@ -315,11 +316,12 @@ function parseStat(raw: string): ProcStat | undefined {
 		.trim()
 		.split(/\s+/);
 	// Field 3 (state) is index 0 here: pgrp is field 5 (index 2), session field 6 (index 3), starttime field 22 (19).
+	const state = rest[0] ?? "";
 	const pgrp = Number(rest[2]);
 	const sid = Number(rest[3]);
 	const starttime = rest[19];
-	if (!Number.isSafeInteger(pgrp) || !Number.isSafeInteger(sid) || !starttime) return undefined;
-	return { pgrp, sid, starttime };
+	if (!state || !Number.isSafeInteger(pgrp) || !Number.isSafeInteger(sid) || !starttime) return undefined;
+	return { state, pgrp, sid, starttime };
 }
 
 async function procStat(pid: number): Promise<ProcStat | undefined> {
@@ -350,7 +352,7 @@ async function groupMembers(record: ServiceRecord, pgid: number): Promise<number
 		if (!/^[1-9]\d*$/.test(entry)) continue;
 		const pid = Number(entry);
 		const stat = await procStat(pid);
-		if (!stat || stat.pgrp !== pgid || stat.sid !== pgid) continue;
+		if (!stat || deadState(stat.state) || stat.pgrp !== pgid || stat.sid !== pgid) continue;
 		const marker = await procMarker(pid);
 		if (!marker || marker.uid !== uid) continue;
 		if (marker.env.get(SERVICE_MARKER) !== record.id) continue;
@@ -377,23 +379,27 @@ async function verifyService(
 		return { kind: "verified", members: [], supervisorPid: pgid, childAlive: false };
 	}
 	const stat = await procStat(pgid);
-	if (!stat) {
-		const members = await groupMembers(record, pgid);
-		return { kind: "missing", members, supervisorPid: pgid };
-	}
+	const missing = async () => ({
+		kind: "missing" as const,
+		members: await groupMembers(record, pgid),
+		supervisorPid: pgid,
+	});
+	if (!stat || deadState(stat.state)) return missing();
 	const marker = await procMarker(pgid);
 	const uid = process.getuid?.();
 	if (!marker) {
 		// The process may have exited between reading stat and environ; that is missing, not a foreign owner.
-		if (!(await procStat(pgid))) {
-			const members = await groupMembers(record, pgid);
-			return { kind: "missing", members, supervisorPid: pgid };
-		}
+		const again = await procStat(pgid);
+		if (!again || deadState(again.state)) return missing();
 		return { kind: "mismatch", reason: "process identity unreadable", supervisorPid: pgid };
 	}
 	if (marker.uid !== uid) return { kind: "mismatch", reason: "process owner changed", supervisorPid: pgid };
-	if (marker.env.get(SERVICE_MARKER) !== record.id || marker.env.get(SESSION_MARKER) !== record.session)
+	if (marker.env.get(SERVICE_MARKER) !== record.id || marker.env.get(SESSION_MARKER) !== record.session) {
+		// A zombie or exiting supervisor loses its environment before being reaped: that is ended, not foreign.
+		const again = await procStat(pgid);
+		if (!again || deadState(again.state)) return missing();
 		return { kind: "mismatch", reason: "process is not this service", supervisorPid: pgid };
+	}
 	if (String(stat.starttime) !== String(started.supervisorStart) || stat.pgrp !== pgid || stat.sid !== pgid)
 		return { kind: "mismatch", reason: "process identity no longer matches", supervisorPid: pgid };
 	const members = await groupMembers(record, pgid);
