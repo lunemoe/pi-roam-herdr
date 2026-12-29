@@ -2,6 +2,7 @@
 // Pure and browser-safe (no React, no Node). Never carries terminal output or command text.
 
 import { handledKey } from "./attention-settings.ts";
+import { awaitsCollection } from "./job-progress.ts";
 import { belongs, linkedPane, runRoute } from "./navigation.ts";
 import { failedRun } from "./notify.ts";
 import type { HerdrPane, HerdrSnapshot, TerminalLink } from "./types.ts";
@@ -59,10 +60,7 @@ function paneAt(pane: HerdrPane): number {
 }
 
 /** Whether a finished run is still waiting for someone to collect it (an interrupted run can keep the shell locked). */
-export function awaitsCollection(run: LastRun) {
-	if (run.state === "ready") return run.uncollected !== false;
-	return run.state === "interrupted" && run.uncollected === true;
-}
+export { awaitsCollection };
 
 /** A run's own attention kind, if any, once a person has not yet handled it. */
 export function runAttention(

@@ -261,3 +261,61 @@
 			color 120ms ease;
 	}
 }
+.filters {
+	display: flex;
+	gap: 5px;
+	padding: 4px 7px;
+	flex-wrap: wrap;
+	position: sticky;
+	top: 0;
+	background: var(--base);
+}
+.filters input,
+.filters select {
+	min-width: 0;
+	max-width: 100%;
+	padding: 4px 6px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	font: inherit;
+	color: var(--ink);
+	background: var(--base);
+}
+.filters input {
+	flex: 2 1 145px;
+}
+.filters select {
+	flex: 1 1 105px;
+}
+.meta code,
+.origin {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.time span {
+	display: block;
+	font-weight: 550;
+	color: var(--ink);
+}
+@container (max-width: 390px) {
+	.job .open {
+		flex-wrap: wrap;
+		row-gap: 2px;
+	}
+	.main {
+		flex: 1 1 75%;
+	}
+	.time {
+		margin-left: auto;
+	}
+	.time span {
+		display: inline;
+		margin-left: 6px;
+	}
+	.job .open > [data-job] {
+		max-width: 100%;
+		white-space: normal;
+	}
+}

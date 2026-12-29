@@ -11,6 +11,8 @@ import { useOpenConversation } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { failedRun } from "./activity.tsx";
 import { refreshHerdr } from "./alerts.ts";
+import { DiscardResult } from "./discard-view.tsx";
+import { formatDuration } from "./job-progress.ts";
 import { messages } from "./messages.ts";
 import { paneName } from "./navigation.ts";
 import { fileReferences } from "./output-path.ts";
@@ -50,6 +52,7 @@ function readRuns(value: unknown): RunInfo[] {
 		runs.push({
 			id: r.id,
 			uncollected: r.uncollected === true,
+			discarded: r.discarded === true,
 			command: r.command,
 			...(typeof r.conversation === "string" ? { conversation: r.conversation } : {}),
 			...(typeof r.cwd === "string" && r.cwd.startsWith("/") ? { cwd: r.cwd } : {}),
@@ -67,11 +70,7 @@ function readRuns(value: unknown): RunInfo[] {
 
 function duration(run: RunInfo) {
 	if (run.finishedAt === undefined) return "";
-	const ms = Math.max(0, run.finishedAt - run.startedAt);
-	if (ms < 1000) return `${ms} ms`;
-	const seconds = Math.round(ms / 100) / 10;
-	if (seconds < 60) return `${seconds.toFixed(1)} s`;
-	return `${Math.floor(Math.round(seconds) / 60)}m ${Math.round(seconds) % 60}s`;
+	return formatDuration(Math.max(0, run.finishedAt - run.startedAt));
 }
 
 /** The draft text for one run: its command and kept output; nothing is sent or executed. */
@@ -157,7 +156,9 @@ export function RunHistory({
 	// Terminal remounts on pane or terminal change. Only request command output while expanded.
 	// The shared snapshot already tells us when the latest run changes. Read a collapsed summary only on change.
 	const latestRun = pane.lastRun;
-	const revision = latestRun ? `${latestRun.id}-${latestRun.state}-${!!latestRun.uncollected}` : "";
+	const revision = latestRun
+		? `${latestRun.id}-${latestRun.state}-${!!latestRun.uncollected}-${!!latestRun.discarded}`
+		: "";
 	const { body, error, refresh } = usePoll(
 		`${address}&rev=${encodeURIComponent(revision)}${open ? "" : "&summary=1"}`,
 		open && (latestRun?.state === "running" || latestRun?.state === "pending") ? 1200 : 0,
@@ -189,6 +190,7 @@ export function RunHistory({
 	const stateLabel = (run: RunInfo) =>
 		[
 			failedRun(run) ? ui("activityFailed") : t(run.state),
+			run.discarded ? t("discarded") : "",
 			run.uncollected && (failedRun(run) || run.state === "interrupted") ? t("ready") : "",
 		]
 			.filter(Boolean)
@@ -280,6 +282,37 @@ export function RunHistory({
 										latestRun?.id === run.id &&
 										latestRun.state === "running" && (
 											<Interrupt pane={pane} runId={run.id} refresh={() => refresh.current()} />
+										)}
+									{visible &&
+										originSession &&
+										pane.tokens?.pi_roam_session === originSession &&
+										pane.tokens.pi_roam_shell &&
+										terminal &&
+										run.uncollected &&
+										run.exitCode !== null &&
+										(run.state === "ready" || run.state === "interrupted") &&
+										latestRun?.id === run.id &&
+										latestRun.uncollected &&
+										latestRun.state === run.state &&
+										latestRun.conversation === run.conversation && (
+											<DiscardResult
+												key={JSON.stringify([
+													originSession,
+													pane.tokens.pi_roam_shell,
+													terminal,
+													run.id,
+													run.conversation,
+												])}
+												target={{
+													pane: pane.pane_id,
+													terminal,
+													session: originSession,
+													shell: pane.tokens.pi_roam_shell,
+													conversation: run.conversation ?? null,
+													runId: run.id,
+												}}
+												refresh={() => refresh.current()}
+											/>
 										)}
 									{originSession && run.conversation && (
 										<SourceConversation session={originSession} id={run.conversation} />

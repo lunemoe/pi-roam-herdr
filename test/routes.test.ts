@@ -15,6 +15,7 @@ import {
 	attachPath,
 	CONTROL_PATH,
 	CREATE_PATH,
+	DISCARD_PATH,
 	FOCUS_PATH,
 	INPUT_PATH,
 	INTERRUPT_PATH,
@@ -808,4 +809,23 @@ it("adds a session shell as a background tab only while its selected terminal st
 	]);
 	assert.equal(log[3]?.[2], "w1:p3");
 	assert.ok(log[3]?.includes("pi_roam_shell=checks"));
+});
+it("requires the owner and an exact session shell identity for discard", async () => {
+	const request = {
+		pane: "w1:p1",
+		terminal: "term_1",
+		session: "session:test",
+		shell: "ci",
+		conversation: "1",
+		runId: "run-old",
+	};
+	const post = (data: unknown, token?: string) =>
+		call(DISCARD_PATH, { method: "POST", body: JSON.stringify(data) }, token);
+	assert.equal((await post(request)).status, 401);
+	assert.equal((await post(request, otherToken)).status, 403);
+	for (const key of Object.keys(request))
+		assert.equal((await post({ ...request, [key]: undefined }, ownerToken)).status, 400);
+	assert.equal((await post({ ...request, runId: "../pending" }, ownerToken)).status, 400);
+	assert.equal((await (await post(request, ownerToken)).json()).ok, false);
+	assert.deepEqual(await calls(), []);
 });

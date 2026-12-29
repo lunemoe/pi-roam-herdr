@@ -34,8 +34,10 @@ import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { herdrDetails, herdrTarget, usedHerdr, usedHerdrTarget } from "./call-line.ts";
 import { HerdrToolsKind } from "./contract.ts";
 import { assertAgentWrite, controlUntil, releaseControl } from "./control.ts";
+import { discardRun } from "./discard.ts";
 import { errorText, herdr, herdrSnapshot, sharedSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
 import { freshPane } from "./identity.ts";
+import { jobProgress } from "./job-progress.ts";
 import { openShell } from "./open-shell.ts";
 import {
 	launchAgentPrompt,
@@ -297,7 +299,8 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 			"For a read-only check, supply preview with a run ID from list({recent:true}) instead of command or timeout. " +
 			"This answers {shell,runId,state,command,cwd?,startedAt,finishedAt?,exitCode,output,skipped} with the latest 12,000 bytes of output. " +
 			"A preview never collects a job. After a timeout, pass collect:runId to wait for that exact result. " +
-			"Collect before submitting a new command. Without an ID only the originating conversation can collect.",
+			"Without an ID only the originating conversation can collect. To give up your own finished result, call " +
+			"run({shell,discard:runId}) separately before a new command. A retained preview may remain.",
 		parameters: obj({
 			shell: described(str({ min: 1, max: 32 }), "The shell's name (from open or list)."),
 			wake: opt(
@@ -310,6 +313,12 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 				described(
 					str({ max: 68, pattern: "^run-[a-zA-Z0-9]+$" }),
 					"Wait for and collect this exact pending run ID. Verify the ID before taking over another conversation’s result.",
+				),
+			),
+			discard: opt(
+				described(
+					str({ max: 68, pattern: "^run-[a-zA-Z0-9]+$" }),
+					"Permanently give up collection of this conversation’s finished run by ID. Requires a confirmed exit code. Supply only shell and discard.",
 				),
 			),
 			preview: opt(
@@ -329,7 +338,9 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 			),
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
-		execute: async ({ shell, command, timeout, preview, wake, collect }, api, context) => {
+		execute: async ({ shell, command, timeout, preview, wake, collect, discard }, api, context) => {
+			if (discard !== undefined && [command, timeout, preview, wake, collect].some((value) => value !== undefined))
+				fail("discard cannot be combined with command, timeout, preview, wake or collect");
 			if (collect !== undefined && (command !== undefined || preview !== undefined || wake))
 				fail("collect cannot be combined with command, preview or wake");
 			if (wake && (!command || preview !== undefined || !completion))
@@ -338,6 +349,24 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 			const terminal = pane.terminal_id;
 			if (process.env.PI_HERDR_MACHINE?.trim())
 				fail("run requires local shared files. Use send and capture on a remote machine.");
+			if (!terminal) fail("run requires a stable terminal ID");
+			if (discard !== undefined) {
+				const result = await discardRun(
+					{
+						pane: pane.pane_id,
+						terminal,
+						session,
+						shell,
+						conversation: conversationKey(api.conversationId),
+						runId: discard,
+					},
+					"agent",
+				);
+				return answer({ shell, ...result }, `Discarded result ${discard} in shell "${shell}".`, {
+					...herdrDetails(pane, shell),
+					runId: discard,
+				});
+			}
 			if (preview !== undefined) {
 				if (command !== undefined || timeout !== undefined)
 					fail("preview cannot be combined with command or timeout");
@@ -347,6 +376,7 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 				const value = {
 					shell,
 					runId: id,
+					...(run.discarded ? { discarded: true } : {}),
 					state,
 					command: script,
 					startedAt,
@@ -385,6 +415,10 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 					) === true,
 				conversationKey(api.conversationId),
 				collect,
+				async () => {
+					const fresh = await resolveShell(session, shell);
+					if (fresh.pane.terminal_id !== terminal) fail("shell changed before collection");
+				},
 			);
 			let watching = false;
 			if (wake && result.timedOut && completion) {
@@ -551,7 +585,7 @@ function listTool(session: string): HarnessTool {
 		description:
 			"List this session's persistent shells (the Herdr panes it opened): { shells } with each shell's name, " +
 			"pane, workspace, tab, folder, title and whether it is focused, plus lastRun (id, state, startedAt, " +
-			"finishedAt, exitCode; no command or output) for each local shell with a run. During manual control, " +
+			"finishedAt, durationMs, exitCode, source (self/other/unknown), awaitingCollection, discarded?; no command or output) for each local shell with a run. During manual control, " +
 			"controlUntil gives the expiry in Unix milliseconds (null if unknown). Read or collect only while held. " +
 			"With recent:true, each row includes recentRuns summaries for run({shell, preview:id}).",
 		parameters: obj({
@@ -559,7 +593,8 @@ function listTool(session: string): HarnessTool {
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
 		replay: "safe",
-		execute: async ({ recent }) => {
+		execute: async ({ recent }, api) => {
+			const origin = typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "";
 			const snapshot = await sharedSnapshot(15000);
 			const shells = await Promise.all(
 				shellsOf(snapshot, session).map(async (pane) => {
@@ -571,9 +606,12 @@ function listTool(session: string): HarnessTool {
 									.catch(() => []),
 						controlUntil(pane).catch(() => null),
 					]);
+					const now = Date.now();
+					const summaries = runs.map((run) => ({ ...runSummary(run), ...jobProgress(run, origin, now) }));
 					return {
-						...shellRow(pane, runs[0]),
-						...(recent ? { recentRuns: runs.map(runSummary) } : {}),
+						...shellRow(pane),
+						...(summaries.length ? { lastRun: summaries[0] } : {}),
+						...(recent ? { recentRuns: summaries } : {}),
 						...(until !== 0 ? { controlUntil: until } : {}),
 					};
 				}),

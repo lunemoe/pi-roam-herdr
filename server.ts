@@ -21,6 +21,7 @@ import { storedHerdr } from "./compat.ts";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { controlUntil, releaseControl, takeControl, withCheckedPane } from "./control.ts";
 import { coreState, stopCore } from "./core-state.ts";
+import { discardRun, validDiscard } from "./discard.ts";
 import { errorText, herdr, herdrSnapshot, sharedSnapshot } from "./herdr-cli.ts";
 import { freshPane, TAB_ID } from "./identity.ts";
 import { changeLink, readLinks } from "./link-store.ts";
@@ -43,6 +44,7 @@ import {
 	attachPath,
 	CONTROL_PATH,
 	CREATE_PATH,
+	DISCARD_PATH,
 	FOCUS_PATH,
 	INPUT_PATH,
 	INTERRUPT_PATH,
@@ -297,6 +299,18 @@ export default defineFacet((host, self) => {
 						}
 					},
 				},
+				[`POST ${DISCARD_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const body = await request.json(8192).catch(() => null);
+						if (!validDiscard(body)) return { kind: "error", status: 400 };
+						try {
+							return json({ ok: true, ...(await discardRun(body, "owner")) });
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
 				/** Bind local command previews to the shell behind the displayed pane. */
 				[`GET ${RUNS_PATH}`]: {
 					handler: async (request, ctx) => {
@@ -316,6 +330,7 @@ export default defineFacet((host, self) => {
 										id: run.id,
 										state: run.state,
 										uncollected: run.uncollected,
+										discarded: run.discarded,
 										startedAt: run.startedAt,
 										finishedAt: run.finishedAt,
 										exitCode: run.exitCode,

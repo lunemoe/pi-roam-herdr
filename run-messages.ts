@@ -5,6 +5,11 @@ import { herdrPlugin } from "./plugin.ts";
 export const runMessages = herdrPlugin.messages(
 	{
 		en: {
+			discard: "Discard result",
+			confirmDiscard: "Confirm discard",
+			discardWarning: (id: string) => `Give up collection of ${id}? A history preview may remain.`,
+			discarded: "Result discarded",
+			discardFailed: "Could not confirm discard. Refresh and check the run ID.",
 			recheck: "Ask Pi to recheck",
 			earlier: "Earlier results in this folder",
 			recheckPrompt:
@@ -36,6 +41,11 @@ export const runMessages = herdrPlugin.messages(
 			draftUnavailable: "Open the selected conversation to add this to its draft.",
 		},
 		de: {
+			discard: "Ergebnis verwerfen",
+			confirmDiscard: "Verwerfen bestätigen",
+			discardWarning: (id: string) => `Abholung von ${id} aufgeben? Eine Vorschau kann im Verlauf bleiben.`,
+			discarded: "Ergebnis verworfen",
+			discardFailed: "Verwerfen nicht bestätigt. Aktualisieren und Auftrags-ID prüfen.",
 			recheck: "Erneut prüfen lassen",
 			earlier: "Frühere Ergebnisse in diesem Ordner",
 			recheckPrompt:
@@ -66,6 +76,11 @@ export const runMessages = herdrPlugin.messages(
 			draftUnavailable: "Öffne die ausgewählte Unterhaltung, um den Text zum Entwurf hinzuzufügen.",
 		},
 		"zh-Hans": {
+			discard: "放弃结果",
+			confirmDiscard: "确认放弃",
+			discardWarning: (id: string) => `放弃后将无法领取 ${id} 的完整结果。历史记录可能保留预览。`,
+			discarded: "已放弃结果",
+			discardFailed: "无法确认是否已放弃，请刷新并核对运行 ID。",
 			recheck: "请 Pi 复验",
 			earlier: "同目录下的历史结果",
 			recheckPrompt:

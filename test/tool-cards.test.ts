@@ -363,4 +363,34 @@ console.log(JSON.stringify({id:'cli:1',result:{snapshot:{panes:[${JSON.stringify
 		exitCode: 1,
 	});
 	await assert.rejects(run({ collect: runId }), /matching/);
+	const second = await runCommand(
+		root,
+		"echo second; false",
+		1,
+		async (line) => {
+			launch = line;
+		},
+		undefined,
+		"1",
+	);
+	execFileSync("/bin/bash", ["-c", `${launch}; true`]);
+	await assert.rejects(run({ discard: second.runId, command: "true" }), /cannot be combined/);
+	await assert.rejects(run({ discard: "run-stale" }), /matching/);
+	await assert.rejects(run({ discard: second.runId }), /another conversation/);
+	assert.equal(
+		callLine(CALL_LINES[RUN_TOOL], { kind: "object", value: { shell: "ci", discard: second.runId } }),
+		`discard ci ${second.runId}`,
+	);
+	const discarded = await invoke(RUN_TOOL, { shell: "ci", discard: second.runId }, 1);
+	assert.deepEqual(discarded.structuredOutput, { shell: "ci", runId: second.runId, discarded: true });
+	const after = await invoke(LIST_TOOL, {}, 1);
+	const shell = (after.structuredOutput as { shells: { lastRun?: Record<string, unknown> }[] }).shells[0];
+	assert.equal(shell.lastRun?.id, second.runId);
+	assert.equal(shell.lastRun?.discarded, true);
+	assert.equal(shell.lastRun?.awaitingCollection, false);
+	assert.equal(shell.lastRun?.source, "self");
+	assert.doesNotMatch(JSON.stringify(after.structuredOutput), /echo second|conversation/);
+	const other = await invoke(LIST_TOOL, {});
+	const otherShell = (other.structuredOutput as { shells: { lastRun?: Record<string, unknown> }[] }).shells[0];
+	assert.equal(otherShell.lastRun?.source, "other");
 });

@@ -162,3 +162,12 @@ export async function recordFailure() {
 		]),
 	);
 }
+export async function recordUncollected() {
+	const { ensureShellDirectory, runCommand } = await import("../runner.ts");
+	const { snapshot } = JSON.parse(readFileSync(process.env.FAKE_HERDR_STATE!, "utf8"));
+	const root = await ensureShellDirectory(snapshot.panes[1]);
+	const { runId } = await runCommand(root, "echo queued", 0, async () => {}, undefined, "1");
+	writeFileSync(join(root, runId, "started"), "123\n");
+	writeFileSync(join(root, runId, "status"), "0\n");
+	return runId;
+}

@@ -1,6 +1,7 @@
 // Pure rules for the session jobs overview: which jobs to show, how they ended, how control stands. Browser-safe:
 // no React, no Node imports.
 
+import { awaitsCollection } from "./job-progress.ts";
 import { runRoute } from "./navigation.ts";
 import { runOutcome } from "./notify.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
@@ -119,13 +120,38 @@ export function countJobs(entries: readonly JobEntry[]): JobCounts {
 	for (const job of entries) {
 		if (job.mine) mine++;
 		if (job.active) active++;
-		if (job.run.state === "ready" || (job.status === "stopped" && job.run.uncollected)) ready++;
+		if (awaitsCollection(job.run)) ready++;
 		if (job.status === "unknown") unknown++;
 		else if (job.problem) problems++;
 		if (job.hold === "manual") held++;
 		else if (job.hold === "error") holdErrors++;
 	}
 	return { total: entries.length, mine, active, problems, ready, unknown, held, holdErrors };
+}
+
+export type JobFilter = "all" | "active" | "ready" | "problems" | "unknown" | "done" | "discarded";
+
+export function matchesJob(job: JobEntry, filter: JobFilter, query: string, source = "") {
+	const needle = query.trim().toLowerCase();
+	if (
+		needle &&
+		![job.shell, job.run.id, job.session, job.run.conversation, source].some((s) => s?.toLowerCase().includes(needle))
+	)
+		return false;
+	switch (filter) {
+		case "all":
+			return true;
+		case "active":
+			return job.active;
+		case "ready":
+			return awaitsCollection(job.run);
+		case "problems":
+			return job.problem;
+		case "discarded":
+			return job.run.discarded === true;
+		default:
+			return job.status === filter;
+	}
 }
 
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });

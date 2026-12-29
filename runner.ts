@@ -1,5 +1,5 @@
 // A worker owns one Pi session. Keep shell bookkeeping private and independent of scrollback.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { link, lstat, mkdir, mkdtemp, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -15,11 +15,12 @@ const LIMIT = 64_000;
 const RUN_ID = /^run-[a-zA-Z0-9]{1,64}$/;
 
 /** A stable key for a shell's private run state: the same across plugin reloads while terminal and session stay. */
-export function shellKey(pane: HerdrPane) {
+type ShellIdentity = Pick<HerdrPane, "pane_id" | "terminal_id" | "tokens">;
+export function shellKey(pane: ShellIdentity) {
 	const key = JSON.stringify([herdrPrefix(), pane.tokens?.pi_roam_session, pane.terminal_id || pane.pane_id]);
 	return createHash("sha256").update(key).digest("hex");
 }
-export function shellStateDirectory(pane: HerdrPane) {
+export function shellStateDirectory(pane: ShellIdentity) {
 	return join(tmpdir(), `pi-herdr-${shellKey(pane)}`);
 }
 async function checkDirectory(dir: string) {
@@ -35,7 +36,7 @@ export async function ensureShellDirectory(pane: HerdrPane) {
 	return dir;
 }
 
-// Only runCommand under the shell lock may release or archive pending launches.
+// Only writers holding the run lock may release or archive pending launches.
 export const shellDirectory = ensureShellDirectory;
 
 function quote(path: string) {
@@ -302,13 +303,22 @@ export async function latestRunSummary(pane: HerdrPane): Promise<OwnerSummary | 
 }
 
 // Publish before removing pending. A reader sees either version and deduplicates by run id.
-async function archive(root: string, dir: string, ended?: "exited" | "interrupted") {
+async function archive(root: string, dir: string, ended?: "exited" | "interrupted", discarded = false) {
 	if (process.env.PI_HERDR_HISTORY === "0") return;
-	const record = await describeRun(dir, ended ?? "completed");
+	const record = { ...(await describeRun(dir, ended ?? "completed")), ...(discarded ? { discarded: true } : {}) };
 	const saved = (await history(root)).filter((r) => r.id !== record.id);
-	const staging = join(dir, "history.tmp");
-	await writeFile(staging, JSON.stringify([record, ...saved].slice(0, HISTORY_LIMIT)), { mode: 0o600, flag: "wx" });
-	await rename(staging, join(root, "history.json"));
+	// A previous worker may have died before publishing its staging file.
+	const staging = join(dir, `history-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);
+	try {
+		await writeFile(staging, JSON.stringify([record, ...saved].slice(0, HISTORY_LIMIT)), {
+			mode: 0o600,
+			flag: "wx",
+		});
+		await rename(staging, join(root, "history.json"));
+	} catch (error) {
+		await rm(staging, { force: true }).catch(() => {});
+		throw error;
+	}
 }
 
 async function release(root: string, dir: string) {
@@ -370,6 +380,37 @@ async function checkPrevious(root: string, id: string) {
 	await release(root, dir);
 }
 
+/** Discarding requires a real exit status. A missing status after Ctrl+C is recoverable via collect only.
+ * Lock in the same order as start: run first, terminal second. Check before queueing as well so that
+ * a request against a running command cannot silently become valid while a worker is waiting. */
+export async function discardPending(
+	root: string,
+	runId: string,
+	conversation: string | null,
+	withVerifiedShell: (commit: () => Promise<void>) => Promise<void>,
+) {
+	if (!RUN_ID.test(runId)) throw new Error("Invalid Herdr run ID");
+	const dir = join(root, runId);
+	async function verify() {
+		await checkDirectory(root);
+		if ((await pendingId(root)) !== runId) throw new Error("No pending Herdr command matching this run ID");
+		await checkDirectory(dir);
+		const owner = await optional(join(dir, "conversation"));
+		if ((owner || null) !== conversation) throw new Error("Cannot discard a result from another conversation");
+		if ((await status(dir)) === null || !/^[1-9]\d*$/.test((await optional(join(dir, "started"))).trim()))
+			throw new Error("Cannot discard without a confirmed exit status. Inspect the run or collect by ID.");
+	}
+	await verify();
+	await withShellOpenLock(`run/${root}`, () =>
+		withVerifiedShell(async () => {
+			await verify();
+			// A failed archive leaves the result available to collect. No full output is read or returned.
+			await archive(root, dir, undefined, true);
+			await release(root, dir);
+		}),
+	);
+}
+
 /** A timeout limits waiting, never the command. Collect by id, or implicitly in the originating conversation. */
 export async function runCommand(
 	root: string,
@@ -379,6 +420,7 @@ export async function runCommand(
 	alive?: () => Promise<boolean>,
 	conversation?: string,
 	collectId?: string,
+	verifyCollection?: () => Promise<void>,
 ) {
 	if (collectId !== undefined) {
 		if (!RUN_ID.test(collectId)) throw new Error("Invalid Herdr run ID");
@@ -413,14 +455,20 @@ export async function runCommand(
 				Date.now() - (await stat(join(root, "pending"))).mtimeMs > START_GRACE
 			)
 				throw new Error("Herdr command start unconfirmed. Inspect the pane before submitting a new command.");
-			return collect(root, dir, timeoutMs, alive);
+			return collect(root, dir, timeoutMs, alive, verifyCollection);
 		});
 	} finally {
 		active.delete(root);
 	}
 }
 
-async function collect(root: string, dir: string, timeoutMs: number, alive?: () => Promise<boolean>) {
+async function collect(
+	root: string,
+	dir: string,
+	timeoutMs: number,
+	alive?: () => Promise<boolean>,
+	verifyCollection?: () => Promise<void>,
+) {
 	const deadline = performance.now() + timeoutMs;
 	let checkAt = performance.now() + 300;
 	let interrupted = false;
@@ -456,6 +504,8 @@ async function collect(root: string, dir: string, timeoutMs: number, alive?: () 
 	// Bash may write a status even after SIGINT. Preserve the shell's real code.
 	if (exitCode === 130) interrupted = true;
 	const timedOut = exitCode === null && !interrupted && !exited;
+	// A queued collector must still own this terminal after waiting, before consuming even partial output.
+	if (!exited) await verifyCollection?.();
 	const output = await readOutput(dir);
 	if (!timedOut) {
 		// A failed history write must never cause callers to repeat a completed command.

@@ -1,3 +1,4 @@
+import type { SessionId } from "@earendil-works/pi-roam/v1";
 import {
 	ChatBubbleIcon,
 	ExpandLessIcon,
@@ -6,11 +7,22 @@ import {
 	TerminalIcon,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { useState } from "react";
+import { usePaneConversations } from "@earendil-works/pi-roam/v1/web/sessions";
+import { useEffect, useState } from "react";
 import { jobMessages } from "./job-messages.ts";
+import { elapsedMs, formatDuration } from "./job-progress.ts";
 import { messages } from "./messages.ts";
 import s from "./session-jobs.module.css";
-import { countJobs, type JobEntry, type JobScope, type JobStatus, jobTime, sessionJobs } from "./session-jobs.ts";
+import {
+	countJobs,
+	type JobEntry,
+	type JobFilter,
+	type JobScope,
+	type JobStatus,
+	jobTime,
+	matchesJob,
+	sessionJobs,
+} from "./session-jobs.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 /**
@@ -27,7 +39,7 @@ export function SessionJobs({
 	watch,
 }: {
 	snapshot: HerdrSnapshot;
-	session: string;
+	session: SessionId;
 	selected?: HerdrPane;
 	monitor?: HerdrPane;
 	open: (pane: HerdrPane, target: string) => void;
@@ -37,11 +49,34 @@ export function SessionJobs({
 	const { t: j } = useMessages(jobMessages);
 	const [expanded, setExpanded] = useState(false);
 	const [scope, setScope] = useState<JobScope>("mine");
+	const [filter, setFilter] = useState<JobFilter>("all");
+	const [query, setQuery] = useState("");
+	const conversations = usePaneConversations(session);
+	const source = (job: JobEntry) => {
+		const id = job.run.conversation;
+		if (!id) return j("unknownSource");
+		const row =
+			job.mine && conversations.kind === "ready"
+				? conversations.conversations.find((c) => c.conversation === id)
+				: undefined;
+		return row ? (row.kind === "main" ? j("main") : row.name) : `${j("chat")} #${id}`;
+	};
+	const [, tick] = useState(0);
 	const now = Date.now();
 	const all = sessionJobs(snapshot, session, "all", now);
-	if (!all.length) return null;
+
 	const entries = scope === "all" ? all : all.filter((job) => job.mine);
 	const counts = countJobs(entries);
+	const ticking = expanded && (counts.active > 0 || counts.held > 0);
+	useEffect(() => {
+		if (!ticking) return;
+		const timer = setInterval(() => {
+			if (!document.hidden) tick((n) => n + 1);
+		}, 1000);
+		return () => clearInterval(timer);
+	}, [ticking]);
+	if (!all.length) return null;
+	const filtered = entries.filter((job) => matchesJob(job, filter, query, source(job)));
 	const total = countJobs(all);
 	const label = (job: JobEntry) => {
 		const base = t(
@@ -60,6 +95,7 @@ export function SessionJobs({
 									: "activityDone",
 		);
 		const outcome = job.status === "failed" && job.run.exitCode !== null ? `${base} · ${job.run.exitCode}` : base;
+		if (job.run.discarded) return `${outcome} · ${j("discarded")}`;
 		return job.problem && job.run.uncollected ? `${outcome} · ${t("jobReady")}` : outcome;
 	};
 	const tone = (job: JobEntry): JobStatus => (job.active ? "running" : job.problem ? "failed" : job.status);
@@ -116,8 +152,45 @@ export function SessionJobs({
 			{expanded && (
 				<div className={s.rows}>
 					<small>{scope === "all" ? j("latestAll") : t("latestByShell")}</small>
+					<div className={s.filters}>
+						<input
+							type="search"
+							aria-label={j("search")}
+							placeholder={j("search")}
+							value={query}
+							onChange={(e) => setQuery(e.target.value)}
+						/>
+						<select
+							aria-label={j("filter")}
+							value={filter}
+							onChange={(e) => setFilter(e.target.value as JobFilter)}
+							onKeyDown={(e) => {
+								if (e.key === "ArrowUp" || e.key === "ArrowDown") e.stopPropagation();
+							}}
+						>
+							<option value="all">
+								{t("all")} ({counts.total})
+							</option>
+							<option value="active">
+								{t("jobActive")} ({counts.active})
+							</option>
+							<option value="ready">
+								{t("jobReady")} ({counts.ready})
+							</option>
+							<option value="problems">
+								{t("jobErrors")} ({counts.problems})
+							</option>
+							<option value="unknown">
+								{t("jobUnknown")} ({counts.unknown})
+							</option>
+							<option value="done">{t("activityDone")}</option>
+							<option value="discarded">{j("discarded")}</option>
+						</select>
+					</div>
+					{!!entries.length && !filtered.length && <p className={s.none}>{j("empty")}</p>}
 					{!entries.length && <p className={s.none}>{scope === "all" ? j("none") : j("noneMine")}</p>}
-					{entries.map((job) => {
+					{filtered.map((job) => {
+						const duration = elapsedMs(job.run, now);
 						const other = !job.mine;
 						const shell = job.shell;
 						return (
@@ -135,6 +208,12 @@ export function SessionJobs({
 									<span className={s.tile}>{other ? <ChatBubbleIcon /> : <TerminalIcon />}</span>
 									<span className={s.main}>
 										<strong>{shell}</strong>
+										<span className={s.meta}>
+											<code>{job.run.id}</code>
+											<span className={s.origin} title={source(job)}>
+												{source(job)}
+											</span>
+										</span>
 										<span className={s.meta}>
 											{other && (
 												<span className={s.other} title={`${j("fromOther")} · ${job.session}`}>
@@ -171,6 +250,7 @@ export function SessionJobs({
 									</span>
 									<time className={s.time} dateTime={new Date(job.at).toISOString()}>
 										{jobTime(job.run, now)}
+										{duration !== undefined && <span>{formatDuration(duration)}</span>}
 									</time>
 								</button>
 								{selected && selected !== job.pane && (

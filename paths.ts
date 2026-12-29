@@ -36,6 +36,9 @@ export function attachPath(pane: string): string {
 /** POST { pane, terminal, runId } requests Ctrl+C for the matching local job. */
 export const INTERRUPT_PATH = herdrPlugin.route("interrupt");
 
+/** Owner-only POST for one finished, uncollected run in the displayed session shell. */
+export const DISCARD_PATH = herdrPlugin.route("discard");
+
 /** Owner-only local command history, bound to a pane and its stable terminal. */
 export const RUNS_PATH = herdrPlugin.route("runs");
 

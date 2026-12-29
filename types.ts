@@ -31,7 +31,7 @@ export type HerdrPane = {
 	readonly controlUntil?: number | null;
 	readonly lastRun?: Pick<
 		RunInfo,
-		"id" | "state" | "startedAt" | "finishedAt" | "exitCode" | "conversation" | "uncollected"
+		"id" | "state" | "startedAt" | "finishedAt" | "exitCode" | "conversation" | "uncollected" | "discarded"
 	>;
 	readonly pane_id: string;
 	readonly workspace_id: string;
@@ -100,6 +100,7 @@ export type RunInfo = {
 	readonly id: string;
 	readonly command: string;
 	readonly uncollected?: boolean;
+	readonly discarded?: boolean;
 	readonly conversation?: string;
 	readonly cwd?: string;
 	readonly state: "pending" | "running" | "ready" | "unknown" | "completed" | "interrupted" | "exited";

@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+	discardPending,
 	ensureShellDirectory,
 	interruptibleRun,
 	latestRunSummary,
@@ -431,4 +432,99 @@ it("delivers a finished run to only one of two workers racing to collect it afte
 		return value.trim();
 	};
 	assert.deepEqual((await Promise.all([collect(), collect()])).sort(), ["already collected", "only-once"]);
+});
+
+it("discards only confirmed results, leaves previews and never follows a replacement", async (t) => {
+	const { root, submit, pane, run } = await shell(t, { pane: true });
+	assert.ok(pane);
+	const first = await runCommand(root, "sleep 0.4; echo first; false", 5, submit, undefined, "1");
+	const discard = (id = first.runId, conversation = "1") =>
+		discardPending(root, id, conversation, (commit) => commit());
+	await assert.rejects(discard(), /confirmed exit/);
+	await delay(600);
+	await assert.rejects(discard(first.runId, "2"), /another conversation/);
+	await assert.rejects(discard("run-old"), /matching/);
+	await assert.rejects(discard("../pending"), /Invalid/);
+	const runDir = join(root, first.runId);
+	await writeFile(join(runDir, "status"), "999\n");
+	await assert.rejects(discard(), /confirmed exit/);
+	await writeFile(join(runDir, "status"), "1\n");
+	await discard();
+	assert.equal(await pendingResult(shellKey(pane), first.runId, "1"), undefined);
+	assert.equal((await latestRunSummary(pane))?.discarded, true);
+	const [result] = await recentRuns(pane);
+	assert.equal(result.exitCode, 1);
+	assert.equal(result.state, "completed");
+	assert.equal(result.output, "first\n");
+	assert.equal(result.uncollected, undefined);
+	assert.deepEqual(await readdir(root), ["history.json"]);
+	await assert.rejects(discard(), /matching/);
+	const next = await run("sleep 0.1; echo second", 5);
+	await assert.rejects(discard(), /matching/);
+	assert.equal((await runCommand(root, undefined, 2500, submit, undefined, "1", next.runId)).output, "second\n");
+	const legacy = await runCommand(root, "sleep 0.2; echo legacy", 0, submit);
+	await delay(300);
+	await assert.rejects(
+		discardPending(root, legacy.runId, "1", (commit) => commit()),
+		/another conversation/,
+	);
+	await discardPending(root, legacy.runId, null, (commit) => commit());
+	assert.equal((await latestRunSummary(pane))?.discarded, true);
+	assert.equal((await run("echo after legacy")).output, "after legacy\n");
+});
+
+it("recovers a pending run in another process and serializes discard against collection", async (t) => {
+	const { root, submit, pane, run } = await shell(t, { pane: true });
+	assert.ok(pane);
+	const first = await runCommand(root, "sleep 0.1; echo once", 5, submit, undefined, "1");
+	await delay(300);
+	const child = spawn(
+		process.execPath,
+		[
+			"--input-type=module",
+			"--eval",
+			`
+ import {discardPending,latestRunSummary} from './runner.ts';
+ const [root,id,pane]=process.argv.slice(1);
+ const summary=await latestRunSummary(JSON.parse(pane));
+ if(summary.id!==id || !summary.uncollected || summary.state!=="ready") throw Error("missing recovered result");
+ await discardPending(root,id,"1",async commit=>{
+ console.log("locked");
+ await new Promise(resolve=>setTimeout(resolve,300));
+ await commit();
+ });`,
+			root,
+			first.runId,
+			JSON.stringify(pane),
+		],
+		{ stdio: ["ignore", "pipe", "inherit"] },
+	);
+	const closed = once(child, "close");
+	const locked = await Promise.race([once(child.stdout, "data"), closed]);
+	assert.equal(String(locked[0]).trim(), "locked");
+	await assert.rejects(runCommand(root, undefined, 1500, submit, undefined, "1", first.runId), /matching/);
+	assert.equal((await closed)[0], 0);
+	assert.equal((await latestRunSummary(pane))?.discarded, true);
+	assert.equal((await run("echo resumed")).output, "resumed\n");
+});
+
+it("preserves a job on stale collection and supports discard with history off", async (t) => {
+	const old = process.env.PI_HERDR_HISTORY;
+	t.after(() => {
+		if (old === undefined) delete process.env.PI_HERDR_HISTORY;
+		else process.env.PI_HERDR_HISTORY = old;
+	});
+	process.env.PI_HERDR_HISTORY = "0";
+	const { root, submit, run } = await shell(t);
+	const first = await runCommand(root, "sleep 0.1; echo private", 5, submit, undefined, "1");
+	await assert.rejects(
+		runCommand(root, undefined, 2500, submit, undefined, "1", first.runId, async () => {
+			throw Error("stale");
+		}),
+		/stale/,
+	);
+	await assert.rejects(run("true"), /uncollected/);
+	await discardPending(root, first.runId, "1", (commit) => commit());
+	assert.deepEqual(await readdir(root), []);
+	assert.equal((await run("echo resumed")).output, "resumed\n");
 });

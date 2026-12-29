@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { countJobs, holdState, jobStatus, jobTime, sessionJobs, sessionTag } from "../session-jobs.ts";
+import { elapsedMs, formatDuration, jobProgress } from "../job-progress.ts";
+import { countJobs, holdState, jobStatus, jobTime, matchesJob, sessionJobs, sessionTag } from "../session-jobs.ts";
 import type { HerdrPane, HerdrSnapshot } from "../types.ts";
 
 const now = 1_700_000_000_000;
@@ -125,4 +126,36 @@ it("tags a source session briefly and formats job time by day", () => {
 	assert.equal(sessionTag("session:test"), "test");
 	assert.ok(jobTime(run("completed", 0, now), now).length > 0);
 	assert.ok(jobTime(run("completed", 0, now - 4 * 86_400_000), now).length > 0);
+});
+it("filters by status and source without losing failed or interrupted uncollected jobs", () => {
+	const items = sessionJobs(
+		{
+			panes: [
+				pane("p1", "s", "test", { ...run("ready", 3, now - 12000), conversation: "2", uncollected: true }),
+				pane("p2", "s", "lint", { ...run("interrupted", 130, now - 12000), uncollected: true }),
+				pane("p3", "s", "compile", { ...run("completed", 0, now - 12000), discarded: true }),
+				pane("p4", "s", "live", run("running", null, now - 65000)),
+			],
+		},
+		"s",
+		"mine",
+		now,
+	);
+	const names = (filter: Parameters<typeof matchesJob>[1], query = "") =>
+		items
+			.filter((item) => matchesJob(item, filter, query, item.shell === "test" ? "Reviewer" : ""))
+			.map((item) => item.shell);
+	assert.deepEqual(names("active"), ["live"]);
+	assert.deepEqual(names("ready"), ["test", "lint"]);
+	assert.deepEqual(names("problems", "review"), ["test"]);
+	assert.deepEqual(names("discarded", "RUN-ABC"), ["compile"]);
+	assert.deepEqual(names("ready", "compile"), []);
+	assert.deepEqual(jobProgress(items[0].run, "2", now), {
+		source: "self",
+		durationMs: 5000,
+		awaitingCollection: true,
+	});
+	assert.equal(jobProgress(items[0].run, "3", now).source, "other");
+	assert.equal(formatDuration(elapsedMs(items[3].run, now)!), "1m 5s");
+	assert.equal(elapsedMs({ ...run("unknown", null, now), finishedAt: undefined }, now), undefined);
 });

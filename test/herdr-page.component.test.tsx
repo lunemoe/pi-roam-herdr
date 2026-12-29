@@ -16,14 +16,22 @@ import {
 	SessionParts,
 	SessionSideProvider,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { waitFor } from "@testing-library/dom";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import { useState } from "react";
 import { HerdrPane } from "../contract.web.ts";
 import { INPUT_PATH } from "../paths.ts";
 import { useHerdrFiles } from "../pi-files.tsx";
 import { HerdrAppearance, HerdrPins } from "../settings.ts";
 import { AppearancePicker } from "../settings-view.tsx";
-import { addPane, herdrCalls, ownerToken, recordFailure, removePane, setupHerdr } from "./herdr-page.node.ts";
+import {
+	addPane,
+	herdrCalls,
+	ownerToken,
+	recordFailure,
+	recordUncollected,
+	removePane,
+	setupHerdr,
+} from "./herdr-page.node.ts";
 
 type Posted = {
 	readonly pane: string;
@@ -663,6 +671,39 @@ it("reviews a recheck with its original ID, command and directory without leakin
 	assert.equal(
 		(await herdrCalls()).some(
 			([group, action]) => group === "pane" && ["send-text", "send-keys", "run"].includes(action),
+		),
+		false,
+	);
+});
+
+it("filters session jobs and gives up one result only after owner confirmation", async () => {
+	const { page, session } = await preparedPage();
+	const id = await recordUncollected();
+	page.render(<HerdrPaneHost session={session} />);
+	const click = async (name: string | RegExp) =>
+		page.user.click(await page.screen.findByRole("button", { name }, WAIT));
+	await click(/^Session jobs/);
+	const search = await page.screen.findByRole("searchbox", { name: "Shell, source or run ID" }, WAIT);
+	await page.user.type(search, "missing");
+	assert.ok(page.screen.getByText("No matching jobs."));
+	await page.user.clear(search);
+	await page.user.type(search, id);
+	fireEvent.change(page.screen.getByRole("combobox", { name: "Job status" }), { target: { value: "ready" } });
+	await click(new RegExp(id));
+	await click("Discard result");
+	assert.ok(page.screen.getByText(new RegExp(`Give up collection of ${id}`)));
+	await click("Cancel");
+	await click("Discard result");
+	await click("Confirm discard");
+	await waitFor(
+		() =>
+			assert.ok(document.querySelector(`[data-run="${id}"]`)?.textContent?.includes("Completed · Result discarded")),
+		WAIT,
+	);
+	assert.equal(page.screen.queryByRole("button", { name: "Discard result" }), null);
+	assert.equal(
+		(await herdrCalls()).some(
+			([group, action]) => group === "pane" && ["run", "send-text", "send-keys", "close"].includes(action),
 		),
 		false,
 	);

@@ -5,6 +5,13 @@ import { herdrPlugin } from "./plugin.ts";
 export const jobMessages = herdrPlugin.messages(
 	{
 		en: {
+			filter: "Job status",
+			search: "Shell, source or run ID",
+			empty: "No matching jobs.",
+			main: "Main chat",
+			chat: "Chat",
+			unknownSource: "Unknown source",
+			discarded: "Discarded",
 			scope: "Show jobs of this session or of all Pi sessions",
 			scopeMine: "This session",
 			scopeAll: "All sessions",
@@ -20,6 +27,13 @@ export const jobMessages = herdrPlugin.messages(
 			watchOther: "Monitor this shell read-only",
 		},
 		de: {
+			filter: "Auftragsstatus",
+			search: "Shell, Quelle oder Auftrags-ID",
+			empty: "Keine passenden Aufträge.",
+			main: "Hauptchat",
+			chat: "Chat",
+			unknownSource: "Quelle unbekannt",
+			discarded: "Verworfen",
 			scope: "Aufträge dieser Sitzung oder aller Pi-Sitzungen anzeigen",
 			scopeMine: "Diese Sitzung",
 			scopeAll: "Alle Sitzungen",
@@ -35,6 +49,13 @@ export const jobMessages = herdrPlugin.messages(
 			watchOther: "Diese Shell schreibgeschützt beobachten",
 		},
 		"zh-Hans": {
+			filter: "任务状态",
+			search: "搜索 Shell、来源或运行 ID",
+			empty: "没有匹配的任务。",
+			main: "主对话",
+			chat: "对话",
+			unknownSource: "来源未知",
+			discarded: "已放弃",
 			scope: "查看此会话或全部 Pi 会话的任务",
 			scopeMine: "此会话",
 			scopeAll: "全部会话",

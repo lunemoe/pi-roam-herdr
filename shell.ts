@@ -49,7 +49,7 @@ export type ShellRow = {
 };
 
 /** The last run's state as a shell row answers it: no command or output, only what tells how it ended. */
-export type ShellRunSummary = Pick<RunInfo, "id" | "state" | "startedAt" | "finishedAt" | "exitCode">;
+export type ShellRunSummary = Pick<RunInfo, "id" | "state" | "startedAt" | "finishedAt" | "exitCode" | "discarded">;
 
 /** A run's status metadata without its command or output. */
 export function runSummary(run: ShellRunSummary): ShellRunSummary {
@@ -59,6 +59,7 @@ export function runSummary(run: ShellRunSummary): ShellRunSummary {
 		startedAt: run.startedAt,
 		...(run.finishedAt === undefined ? {} : { finishedAt: run.finishedAt }),
 		exitCode: run.exitCode,
+		...(run.discarded ? { discarded: true } : {}),
 	};
 }
 
