@@ -33,7 +33,7 @@ import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { herdrDetails, herdrTarget, usedHerdr, usedHerdrTarget } from "./call-line.ts";
 import { HerdrToolsKind } from "./contract.ts";
 import { assertAgentWrite, controlUntil, releaseControl } from "./control.ts";
-import { errorText, herdr, herdrSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
+import { errorText, herdr, herdrSnapshot, sharedSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
 import { freshPane } from "./identity.ts";
 import { openShell } from "./open-shell.ts";
 import { PANE_ID, sendPaneInput, serialByKey, validAgent, WORKSPACE_ID } from "./pane-input.ts";
@@ -43,6 +43,7 @@ import {
 	recentRuns,
 	runCommand,
 	shellDirectory,
+	shellKey,
 	shellStateDirectory,
 } from "./runner.ts";
 import { checkedShellName, deltaSince, runSummary, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
@@ -51,6 +52,9 @@ import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 /** Where a conversation works now (OpenHarness.location); none when it works nowhere. */
 export type LocationOf = (conversation: ConversationId, context: Context) => Promise<Location | undefined>;
 
+import type { wakeTask } from "./wake.ts";
+
+type Completion = ReturnType<typeof wakeTask>;
 const TOOL = (short: string) => agentTool(HerdrToolsKind.name, short);
 
 const ANSWER_SCHEMA = unsafe<JsonObject>();
@@ -176,10 +180,10 @@ async function foregroundOf(paneId: string): Promise<{ readonly busy: boolean; r
 }
 
 /** The twelve tools for session `session`'s agents; `locationOf` places a new shell. */
-export function herdrTools(session: string, locationOf: LocationOf): readonly CodeModeTool[] {
+export function herdrTools(session: string, locationOf: LocationOf, completion?: Completion): readonly CodeModeTool[] {
 	return [
 		openTool(session, locationOf),
-		runTool(session),
+		runTool(session, completion),
 		sendTool(session),
 		readTool(session),
 		captureTool(session),
@@ -233,7 +237,7 @@ function openTool(session: string, locationOf: LocationOf): HarnessTool {
 }
 
 /** `run`: a command line in a shell, its output and exit code; the shell's own state (folder, variables) is kept. */
-function runTool(session: string): HarnessTool {
+function runTool(session: string, completion?: Completion): HarnessTool {
 	return defineTool({
 		name: TOOL("run"),
 		subject: herdrSubject,
@@ -250,6 +254,12 @@ function runTool(session: string): HarnessTool {
 			"It never starts, waits for, or collects a job.",
 		parameters: obj({
 			shell: described(str({ min: 1, max: 32 }), "The shell's name (from open or list)."),
+			wake: opt(
+				described(
+					bool(),
+					"Opt in with a new command. On timeout, wake this conversation once when the job ends, up to 24 hours. Collecting or replacing it cancels the watch.",
+				),
+			),
 			preview: opt(
 				described(
 					str({ max: 68, pattern: "^run-[a-zA-Z0-9]+$" }),
@@ -267,7 +277,9 @@ function runTool(session: string): HarnessTool {
 			),
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
-		execute: async ({ shell, command, timeout, preview }, api) => {
+		execute: async ({ shell, command, timeout, preview, wake }, api, context) => {
+			if (wake && (!command || preview !== undefined || !completion))
+				fail("wake requires a new local command and an available completion watcher");
 			const { pane } = await resolveShell(session, shell);
 			const terminal = pane.terminal_id;
 			if (process.env.PI_HERDR_MACHINE?.trim())
@@ -314,11 +326,33 @@ function runTool(session: string): HarnessTool {
 				// A takeover that lands after `pending` was written surfaces here as ControlError; runner.ts releases it.
 				(line) => sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }, terminal),
 				async () =>
-					(await herdrSnapshot(5000).catch(() => ({ panes: [pane] }))).panes?.some((p) =>
+					(await sharedSnapshot(5000).catch(() => ({ panes: [pane] }))).panes?.some((p) =>
 						terminal ? p.terminal_id === terminal : p.pane_id === pane.pane_id,
 					) === true,
 				conversationKey(api.conversationId),
 			);
+			let watching = false;
+			if (wake && result.timedOut && completion) {
+				try {
+					await api.commit(
+						(tx) =>
+							tx.createTask(
+								completion,
+								{
+									conversation: api.conversationId,
+									key: shellKey(pane),
+									runId: result.runId,
+									since: Date.now(),
+								},
+								{ ownership: { kind: "conversation" }, conversationId: api.conversationId, background: true },
+							),
+						context,
+					);
+					watching = true;
+				} catch {
+					/* The command was submitted. Always report its id even if scheduling failed. */
+				}
+			}
 			const head = result.exited
 				? "The shell exited before reporting an exit code"
 				: result.timedOut
@@ -329,8 +363,8 @@ function runTool(session: string): HarnessTool {
 							: `Interrupted (exit code ${result.exitCode})`
 						: `Exit code ${result.exitCode}`;
 			return answer(
-				{ shell, ...result },
-				`${head} in shell "${shell}" (${result.runId}).\n${result.output}`,
+				{ shell, ...result, ...(wake && result.timedOut ? { watching } : {}) },
+				`${wake && result.timedOut ? (watching ? "Completion wake scheduled. " : "Wake unavailable. ") : ""}${head} in shell "${shell}" (${result.runId}).\n${result.output}`,
 				herdrDetails(pane, shell, result),
 			);
 		},
@@ -405,7 +439,7 @@ function readTool(session: string): HarnessTool {
 						String(lines ?? 200),
 					])) as string,
 				);
-				// Only create and verify the private folder: never run the pending cleanup shellDirectory does.
+				// Read only the cursor in the private folder.
 				const file = join(await ensureShellDirectory(pane), "cursor");
 				let prev = "";
 				try {
@@ -472,7 +506,7 @@ function listTool(session: string): HarnessTool {
 		structuredOutputSchema: ANSWER_SCHEMA,
 		replay: "safe",
 		execute: async ({ recent }) => {
-			const snapshot = await herdrSnapshot();
+			const snapshot = await sharedSnapshot(15000);
 			const shells = await Promise.all(
 				shellsOf(snapshot, session).map(async (pane) => {
 					const [runs, until] = await Promise.all([
@@ -540,7 +574,7 @@ function treeTool(): HarnessTool {
 		structuredOutputSchema: ANSWER_SCHEMA,
 		replay: "safe",
 		execute: async () => {
-			const snapshot = await herdrSnapshot();
+			const snapshot = await sharedSnapshot(15000);
 			return answer(treeRows(snapshot), treeText(snapshot), { kind: "tree" });
 		},
 	});
@@ -565,7 +599,7 @@ function peekTool(): HarnessTool {
 		execute: async ({ target, lines, source }) => {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
 			const from = source ?? "recent";
-			const snapshot = await herdrSnapshot();
+			const snapshot = await sharedSnapshot(15000);
 			const pane = uniqueAgent(snapshot, target);
 			const text = stripAnsi(
 				(await herdr(["pane", "read", pane.pane_id, "--source", from, "--lines", String(lines ?? 80)])) as string,

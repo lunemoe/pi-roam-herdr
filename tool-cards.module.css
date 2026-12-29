@@ -41,7 +41,7 @@
 .status:is([data-state="failed"], [data-state="exited"]) {
 	color: light-dark(#a12d36, #ff989c);
 }
-.status:is([data-state="interrupted"], [data-state="timedOut"]) {
+.status:is([data-state="interrupted"], [data-state="timedOut"], [data-state="unknown"]) {
 	color: light-dark(#8a540f, #ebbf77);
 }
 .link .job {

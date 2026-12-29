@@ -171,3 +171,14 @@ export function shellNameOf(pane: HerdrPane): string | undefined {
 export function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
+
+// Read-only consumers may join the same in-flight snapshot. Writes always call herdrSnapshot directly.
+const reading = new Map<string, Promise<HerdrSnapshot>>();
+export function sharedSnapshot(timeoutMs: number) {
+	const key = JSON.stringify([herdrBinary(), herdrPrefix(), timeoutMs]);
+	const current = reading.get(key);
+	if (current) return current;
+	const next = herdrSnapshot(timeoutMs).finally(() => reading.delete(key));
+	reading.set(key, next);
+	return next;
+}

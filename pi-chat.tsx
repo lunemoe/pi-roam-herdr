@@ -38,6 +38,8 @@ export const paneCommands = Object.fromEntries(
 	(
 		[
 			"switchCmd",
+			"maximizeCmd",
+			"diagnosticsCmd",
 			"attentionCmd",
 			"newCmd",
 			"shellCmd",

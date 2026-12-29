@@ -20,6 +20,12 @@
 .chip[data-state="live"] {
 	color: light-dark(#1d5f9d, #a2caff);
 }
+.chip[data-state="ready"] {
+	color: light-dark(#6b4e00, #f0c96b);
+}
+.chip[data-state="unknown"] {
+	color: light-dark(#5b5b5b, #b9b9b9);
+}
 .chip button {
 	appearance: none;
 	cursor: pointer;

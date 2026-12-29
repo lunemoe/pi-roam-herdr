@@ -2,6 +2,7 @@ import { assertAgentWrite } from "./control.ts";
 import { herdr, herdrSnapshot } from "./herdr-cli.ts";
 import { freshPane, PANE_ID } from "./identity.ts";
 import { withPaneLock } from "./pane-lock.ts";
+import { withTerminalWriteLock } from "./shell-open-lock.ts";
 
 export { PANE_ID, WORKSPACE_ID } from "./identity.ts";
 export { serialByKey } from "./pane-lock.ts";
@@ -62,7 +63,7 @@ export async function sendPaneInput(input: PaneInput, terminal?: string) {
 			if (pane === undefined) throw new Error(`stale pane: ${input.pane} is not open with that terminal`);
 			await assertAgentWrite(pane, "agent input");
 		};
-		await writeInput(input, check);
+		await withTerminalWriteLock(terminal, () => writeInput(input, check));
 	});
 }
 

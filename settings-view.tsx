@@ -1,28 +1,91 @@
+// The Herdr settings row in Pi's Preferences: appearance, command activity and long-task notices.
+
 import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
-// The person's Herdr settings row in Pi's Preferences. One preference has one control: a list of native rows.
 import { ErrorLine, PickRow, RowList, SwitchRow, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { type PreferenceControlProps, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useState } from "react";
 import { messages } from "./messages.ts";
-import { type Appearance, HerdrActivity, HerdrAppearance } from "./settings.ts";
+import { notifyMessages } from "./notify-messages.ts";
+import {
+	type Appearance,
+	HerdrActivity,
+	HerdrAppearance,
+	HerdrNotify,
+	type NotifySettings,
+	readNotify,
+} from "./settings.ts";
 
 const THEMES: readonly Appearance[] = ["followPi", "day", "night"];
 const LABELS = { followPi: "settingsFollowPi", day: "settingsDay", night: "settingsNight" } as const;
 const SIZES = Array.from({ length: 13 }, (_, i) => 10 + i);
 const SIZE_OPTIONS = SIZES.map((size) => ({ value: String(size), label: `${size} px` }));
+const DELAYS = [10, 15, 30, 60, 120, 300, 600, 1800, 3600];
+const DELAY_OPTIONS = DELAYS.map((seconds) => ({
+	value: String(seconds),
+	label: seconds < 60 ? `${seconds} s` : seconds < 3600 ? `${seconds / 60} min` : `${seconds / 3600} h`,
+}));
 
-/** Native Pi rows: theme, font size, wrapping. All are persisted by the same appearance preference. */
+type DesktopState = "unsupported" | "default" | "granted" | "denied" | "blocked";
+
+function desktopState(): DesktopState {
+	if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+	if (!window.isSecureContext) return "blocked";
+	const permission = window.Notification.permission;
+	return permission === "granted" || permission === "denied" ? permission : "default";
+}
+
+/** Native Pi rows: theme, size, wrapping, activity chips and long-task notices. */
 export function AppearancePicker({ label, description }: PreferenceControlProps) {
 	const { t } = useMessages(messages);
+	const { t: n } = useMessages(notifyMessages);
 	const [activity, setActivity] = usePreference(HerdrActivity);
 	const [view, setView] = usePreference(HerdrAppearance);
+	const [storedNotify, setStoredNotify] = usePreference(HerdrNotify);
+	const notify: NotifySettings = readNotify(storedNotify);
 	const [failed, setFailed] = useState<string>();
+	const [desktop, setDesktop] = useState<DesktopState>(() => desktopState());
 	const save = (next: typeof view) => {
 		setFailed(undefined);
 		setView(next, BACKGROUND_CONTEXT).catch((error: unknown) =>
 			setFailed(error instanceof Error ? error.message : String(error)),
 		);
 	};
+	const saveNotify = (next: NotifySettings) => {
+		setFailed(undefined);
+		void setStoredNotify(next, BACKGROUND_CONTEXT).catch((error: unknown) =>
+			setFailed(error instanceof Error ? error.message : String(error)),
+		);
+	};
+	// Turning desktop notices on requires a permission the person grants right then; nothing is asked on load.
+	const toggleDesktop = (on: boolean) => {
+		setFailed(undefined);
+		if (!on) {
+			saveNotify({ ...notify, desktop: false });
+			return;
+		}
+		const state = desktopState();
+		setDesktop(state);
+		if (state !== "default") {
+			saveNotify({ ...notify, desktop: state === "granted" });
+			return;
+		}
+		void window.Notification.requestPermission()
+			.catch(() => "denied" as const)
+			.then((permission) => {
+				const next: DesktopState =
+					permission === "granted" ? "granted" : permission === "denied" ? "denied" : "default";
+				setDesktop(next);
+				saveNotify({ ...notify, desktop: next === "granted" });
+			});
+	};
+	const desktopNote =
+		desktop === "unsupported"
+			? n("notifyDesktopUnsupported")
+			: desktop === "denied"
+				? n("notifyDesktopDenied")
+				: desktop === "blocked"
+					? n("notifyDesktopBlocked")
+					: undefined;
 	return (
 		<RowList>
 			<PickRow
@@ -57,6 +120,30 @@ export function AppearancePicker({ label, description }: PreferenceControlProps)
 					void setActivity(value, BACKGROUND_CONTEXT).catch((err) => setFailed(String(err)));
 				}}
 			/>
+			<SwitchRow
+				label={n("notify")}
+				description={n("notifyHint")}
+				checked={notify.enabled}
+				onChange={(enabled) => saveNotify({ ...notify, enabled })}
+				data={{ "data-herdr-preference": "notify" }}
+			/>
+			<PickRow
+				label={n("notifyAfter")}
+				description={n("notifyAfterHint")}
+				value={String(notify.seconds)}
+				options={DELAY_OPTIONS}
+				onPick={notify.enabled ? (seconds) => saveNotify({ ...notify, seconds: Number(seconds) }) : undefined}
+				data={{ "data-preference-choice": "pi-roam-herdr.notify.seconds" }}
+			/>
+			<SwitchRow
+				label={n("notifyDesktop")}
+				description={n("notifyDesktopHint")}
+				checked={notify.desktop && desktop === "granted"}
+				disabled={!notify.enabled || desktop === "unsupported" || desktop === "denied" || desktop === "blocked"}
+				onChange={toggleDesktop}
+				data={{ "data-herdr-preference": "notify-desktop" }}
+			/>
+			{desktopNote ? <output>{desktopNote}</output> : null}
 			{failed === undefined ? null : <ErrorLine text={failed} />}
 		</RowList>
 	);

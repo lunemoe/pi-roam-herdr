@@ -8,11 +8,24 @@ import { AccessDenied, readJson } from "./use-poll.ts";
 type Snapshot = { body?: { snapshot: HerdrSnapshot; local: boolean }; error: string };
 const EMPTY: Snapshot = { error: "" };
 let current = EMPTY;
+// Diagnostics subscribe separately, so successful polls with unchanged data do not redraw the panel.
+let health: { checked?: number; latency?: number; failures: number; retry?: number } = { failures: 0 };
+const inspectors = new Set<() => void>();
+function subscribeHealth(update: () => void) {
+	inspectors.add(update);
+	return () => {
+		inspectors.delete(update);
+	};
+}
+export function useSnapshotHealth() {
+	return useSyncExternalStore(subscribeHealth, () => health);
+}
 let timer: ReturnType<typeof setTimeout> | undefined;
 let active: AbortController | undefined;
 let again = false;
 let wait = 3000;
 const listeners = new Set<() => void>();
+let background = 0;
 function publish(state: Snapshot) {
 	current = state;
 	for (const notify of listeners) notify();
@@ -25,16 +38,18 @@ function pause() {
 }
 async function load() {
 	clearTimeout(timer);
-	if (document.hidden || !listeners.size) return;
+	if ((document.hidden && !background) || !listeners.size) return;
 	if (active) {
 		again = true;
 		return;
 	}
 	const request = new AbortController();
 	active = request;
+	const start = performance.now();
 	try {
 		const data = await readJson(STATE_PATH, request.signal);
 		if (request.signal.aborted) return;
+		health = { checked: Date.now(), latency: Math.round(performance.now() - start), failures: 0 };
 		const body = { snapshot: (data.snapshot ?? {}) as HerdrSnapshot, local: data.local === true };
 		if (current.error || JSON.stringify(current.body) !== JSON.stringify(body)) publish({ body, error: "" });
 		wait = 3000;
@@ -45,17 +60,29 @@ async function load() {
 		if (current.error !== message || error instanceof AccessDenied)
 			publish({ body: error instanceof AccessDenied ? undefined : current.body, error: message });
 		wait = Math.min(15000, wait * 2);
+		health = { ...health, failures: health.failures + 1, retry: wait };
 	} finally {
 		if (active === request) {
 			active = undefined;
-			if (listeners.size && !document.hidden) timer = setTimeout(load, again ? 0 : wait);
+			for (const update of inspectors) update();
+			if (listeners.size && (!document.hidden || background))
+				timer = setTimeout(load, again ? 0 : document.hidden ? 15000 : wait);
 			again = false;
 		}
 	}
 }
 function visible() {
-	if (document.hidden) pause();
+	if (document.hidden && !background) pause();
 	else void load();
+}
+/** Opt-in desktop notices share one background snapshot request across all mounted sessions. */
+export function watchInBackground() {
+	background++;
+	if (background === 1 && document.hidden) void load();
+	return () => {
+		background--;
+		if (!background && document.hidden) pause();
+	};
 }
 function subscribe(listener: () => void) {
 	listeners.add(listener);
@@ -71,6 +98,7 @@ function subscribe(listener: () => void) {
 			document.removeEventListener("visibilitychange", visible);
 			window.removeEventListener("online", visible);
 			current = EMPTY;
+			health = { failures: 0 };
 			wait = 3000;
 		}
 	};

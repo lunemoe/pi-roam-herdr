@@ -3,6 +3,8 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import type { Input } from "./input-queue.ts";
 import { messages } from "./messages.ts";
 import s from "./panel.module.css";
+import tcss from "./terminal.module.css";
+import { combineKey, combineText, type StickyModifier } from "./terminal-keys.ts";
 import { typedChange } from "./typed-change.ts";
 
 export type DirectInputProps = {
@@ -11,6 +13,10 @@ export type DirectInputProps = {
 	onFocusChange: (active: boolean) => void;
 	send: (input: Input) => void;
 	multiline: (text: string) => void;
+	/** A one-shot modifier armed by a touch key button; the next key or typed letter combines with it. */
+	modifier?: StickyModifier | null;
+	/** Called once the armed modifier has been used for a key. */
+	onModifierUsed?: () => void;
 };
 
 /** macOS types characters with Option: it is Alt only for keys that type nothing. */
@@ -90,6 +96,15 @@ export function DirectInput(props: DirectInputProps) {
 		}
 		function key(name: string) {
 			reset();
+			const modifier = handlers.current.modifier;
+			if (modifier) {
+				const combined = combineKey(modifier, name);
+				handlers.current.onModifierUsed?.();
+				if (combined) {
+					handlers.current.send({ keys: [combined] });
+					return;
+				}
+			}
 			handlers.current.send({ keys: [name] });
 		}
 		function commit() {
@@ -99,7 +114,18 @@ export function DirectInput(props: DirectInputProps) {
 			for (let remaining = deleted; remaining > 0; remaining -= 32) {
 				handlers.current.send({ keys: Array<string>(Math.min(32, remaining)).fill("backspace") });
 			}
-			if (inserted) handlers.current.send({ text: inserted });
+			if (inserted) {
+				const modifier = handlers.current.modifier;
+				const combined = modifier && deleted === 0 ? combineText(modifier, inserted) : undefined;
+				if (modifier) handlers.current.onModifierUsed?.();
+				if (combined) {
+					handlers.current.send({ keys: [combined] });
+					node.value = "";
+					previous = "";
+				} else {
+					handlers.current.send({ text: inserted });
+				}
+			}
 			if (previous.length > 512 || inserted.includes("\r")) reset();
 		}
 		node.addEventListener(
@@ -186,7 +212,7 @@ export function DirectInput(props: DirectInputProps) {
 	return (
 		<textarea
 			aria-label={t("direct")}
-			className={s.receiver}
+			className={`${s.receiver} ${tcss.receiver}`}
 			ref={field}
 			disabled={disabled}
 			autoCapitalize="off"

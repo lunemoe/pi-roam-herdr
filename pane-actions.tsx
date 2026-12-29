@@ -3,6 +3,7 @@ import {
 	CheckIcon,
 	CloseIcon,
 	EditIcon,
+	InfoIcon,
 	KeepIcon,
 	KeepOffIcon,
 	KeyboardIcon,
@@ -37,6 +38,7 @@ type Props = {
 	focus: (payload: Record<string, string>) => void;
 	refresh: () => void;
 	reconnect: () => void;
+	diagnostics: () => void;
 	view: typeof defaults;
 	update: (changes: Partial<typeof defaults>) => void;
 };
@@ -52,6 +54,7 @@ export function PaneActions({
 	focus,
 	refresh,
 	reconnect,
+	diagnostics,
 	view,
 	update,
 }: Props) {
@@ -112,6 +115,10 @@ export function PaneActions({
 					<button type="button" onClick={reconnect}>
 						<RefreshIcon />
 						{t("reconnectNow")}
+					</button>
+					<button type="button" onClick={diagnostics}>
+						<InfoIcon />
+						{t("diagnostics")}
 					</button>
 					<button type="button" onClick={refresh}>
 						<RefreshIcon />

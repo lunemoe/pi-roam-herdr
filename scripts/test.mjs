@@ -10,7 +10,7 @@ try {
 	const root = join(stage, "pi-roam-herdr");
 	await cp(process.cwd(), root, {
 		recursive: true,
-		filter: (path) => !["node_modules", ".git"].includes(basename(path)),
+		filter: (path) => !["node_modules", ".git"].includes(basename(path)) && !/^core(?:\.\d+)?$/.test(basename(path)),
 	});
 	await symlink(join(process.cwd(), "node_modules"), join(stage, "node_modules"), "dir");
 	const page = process.argv.includes("--page");

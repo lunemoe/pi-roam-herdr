@@ -13,8 +13,10 @@ import { useHerdrState } from "./alerts.ts";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { HerdrPane } from "./contract.web.ts";
 import { runFilterMessages } from "./filter-messages.ts";
+import { jobMessages } from "./job-messages.ts";
 import { messages } from "./messages.ts";
 import { paneRoute } from "./navigation.ts";
+import { notifyMessages } from "./notify-messages.ts";
 import { HerdrPaneView } from "./panel.tsx";
 import { ComposerHerdr, HerdrMark, HerdrTabName, paneCommands } from "./pi-chat.tsx";
 import { herdrPlugin } from "./plugin.ts";
@@ -22,6 +24,7 @@ import { projectMessages } from "./project-messages.ts";
 import { runMessages } from "./run-messages.ts";
 import { HerdrAppearance } from "./settings.ts";
 import { AppearancePicker } from "./settings-view.tsx";
+import { terminalMessages } from "./terminal-messages.ts";
 import { herdrToolCards } from "./tool-cards.tsx";
 
 /** Open Herdr: the Herdr pane in the session view around the focus. */
@@ -71,6 +74,9 @@ export default defineFacet((_host, self) => {
 	self.contribute(Translations, [
 		...messages.translations,
 		...runMessages.translations,
+		...notifyMessages.translations,
+		...jobMessages.translations,
+		...terminalMessages.translations,
 		...projectMessages.translations,
 		...runFilterMessages.translations,
 	]);

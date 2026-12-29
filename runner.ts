@@ -1,6 +1,5 @@
 // A worker owns one Pi session. Keep shell bookkeeping private and independent of scrollback.
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -34,21 +33,9 @@ export async function ensureShellDirectory(pane: HerdrPane) {
 	return dir;
 }
 
-export async function shellDirectory(pane: HerdrPane) {
-	const dir = await ensureShellDirectory(pane);
-	// Remove an abandoned marker left by a crashed or reloaded worker: no `started` file means the shell never
-	// sourced the launch, so it cannot complete. Only clear it after a short grace period.
-	const pending = await optional(join(dir, "pending"));
-	if (pending && /^run-[a-zA-Z0-9]+$/.test(pending)) {
-		const run = join(dir, pending);
-		const started = (await optional(join(run, "started"))).trim();
-		const age = await lstat(run)
-			.then((entry) => Date.now() - entry.mtimeMs)
-			.catch(() => 0);
-		if (started === "" && age > 5000) await release(dir, run);
-	}
-	return dir;
-}
+// Only runCommand under the active guard may release or archive pending launches.
+export const shellDirectory = ensureShellDirectory;
+
 function quote(path: string) {
 	if (/[\r\n]/.test(path)) throw new Error("Unsupported temporary directory");
 	return `'${path.replaceAll("'", "'\\''")}'`;
@@ -71,7 +58,7 @@ async function optional(path: string) {
 
 async function status(dir: string) {
 	const raw = await optional(join(dir, "status"));
-	return /^\d+\n$/.test(raw) ? Number(raw) : null;
+	return /^\d{1,3}\n$/.test(raw) && Number(raw) <= 255 ? Number(raw) : null;
 }
 
 /** Bash may skip the trailing printf on SIGINT. The group above holds its output descriptor
@@ -87,26 +74,50 @@ async function returnedToTerminal(dir: string) {
 	return stderr === stdin || stderr.endsWith(`/blesh/${pid}.stderr`);
 }
 
+// Cache counts, never command output. Subsequent waits need only count the newly appended prefix.
+const prefixes = new Map<string, { ino: number; offset: number; units: number }>();
 async function readOutput(dir: string) {
 	const path = join(dir, "output");
-	const size = await stat(path).then(
-		(s) => s.size,
-		(err) => {
-			if (err.code === "ENOENT") return 0;
-			throw err;
-		},
-	);
-	let text = "";
-	let skipped = 0;
-	if (size > 0) {
-		// Snapshot the size even if a background process is still appending.
-		for await (const chunk of createReadStream(path, { encoding: "utf8", end: size - 1 })) {
-			const kept = truncateTail(text + chunk, LIMIT);
-			text = kept.text;
-			skipped += kept.skipped;
+	const file = await open(path, "r").catch((error) => {
+		if (error.code !== "ENOENT") throw error;
+	});
+	if (!file) return { output: "", skipped: 0 };
+	try {
+		const { size, ino } = await file.stat();
+		let offset = Math.max(0, size - 4 * LIMIT - 4),
+			units = 0;
+		if (offset > 0) {
+			const boundary = Buffer.alloc(4);
+			await file.read(boundary, 0, 4, offset);
+			for (const byte of boundary) {
+				if ((byte & 0xc0) !== 0x80) break;
+				offset++;
+			}
+			const old = prefixes.get(dir);
+			let start = 0;
+			if (old?.ino === ino && old.offset <= offset) {
+				start = old.offset;
+				units = old.units;
+			}
+			if (start < offset) {
+				for await (const chunk of file.createReadStream({
+					autoClose: false,
+					start,
+					end: offset - 1,
+					encoding: "utf8",
+				}))
+					units += chunk.length;
+			}
+			if (prefixes.size >= 64) prefixes.delete(prefixes.keys().next().value!);
+			prefixes.set(dir, { ino, offset, units });
 		}
+		const bytes = Buffer.alloc(size - offset);
+		const { bytesRead } = await file.read(bytes, 0, bytes.length, offset);
+		const kept = truncateTail(bytes.toString("utf8", 0, bytesRead), LIMIT);
+		return { output: stripAnsi(kept.text).replace(/\r\n/g, "\n"), skipped: units + kept.skipped };
+	} finally {
+		await file.close();
 	}
-	return { output: stripAnsi(text).replace(/\r\n/g, "\n"), skipped };
 }
 
 // Read the tail directly so polling a long-running command costs a bounded amount of I/O.
@@ -146,31 +157,77 @@ async function history(root: string): Promise<RunInfo[]> {
 	}
 }
 
-async function liveSummary(dir: string, ended?: "exited" | "interrupted"): Promise<ShellRunSummary> {
+const START_GRACE = 15_000;
+async function ownsOutput(dir: string, pid: string) {
+	if (!/^[1-9]\d*$/.test(pid)) return false;
+	if (process.platform !== "linux") {
+		try {
+			process.kill(Number(pid), 0);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+	const output = await stat(join(dir, "output")).catch(() => undefined);
+	if (!output) return false;
+	const streams = await Promise.all([1, 2].map((fd) => stat(`/proc/${pid}/fd/${fd}`).catch(() => undefined)));
+	return streams.some((stream) => stream?.ino === output.ino && stream.dev === output.dev);
+}
+
+/** A status file, an unrelated PID or an old run id must never authorize terminal input. */
+export async function interruptibleRun(pane: HerdrPane, runId: string) {
+	if (
+		process.platform !== "linux" ||
+		process.env.PI_HERDR_MACHINE?.trim() ||
+		!pane.terminal_id ||
+		!pane.tokens?.pi_roam_session ||
+		!pane.tokens.pi_roam_shell ||
+		!/^run-[a-zA-Z0-9]+$/.test(runId)
+	)
+		return false;
+	const root = shellStateDirectory(pane);
+	try {
+		await checkDirectory(root);
+		if ((await optional(join(root, "pending"))) !== runId) return false;
+		const dir = join(root, runId);
+		if (!(await lstat(dir)).isDirectory()) return false;
+		const pid = (await optional(join(dir, "started"))).trim();
+		if (!(await ownsOutput(dir, pid)) || (await optional(join(dir, "status")))) return false;
+		return (await optional(join(root, "pending"))) === runId;
+	} catch {
+		return false;
+	}
+}
+
+type End = "exited" | "interrupted" | "completed";
+async function liveSummary(dir: string, ended?: End): Promise<ShellRunSummary> {
 	const [meta, started, exitCode] = await Promise.all([
-		stat(join(dir, "command")),
+		stat(join(dir, "command")).catch(() => undefined),
 		optional(join(dir, "started")),
 		status(dir),
 	]);
-	const state =
-		exitCode === 130
-			? "interrupted"
-			: exitCode !== null
-				? "completed"
-				: (ended ?? (started.trim() ? "running" : "pending"));
+	const startedAt = Math.floor((meta ?? (await stat(join(dir, "..", "pending")))).mtimeMs);
+	const pid = started.trim();
+	let state: ShellRunSummary["state"];
+	if (exitCode !== null) state = exitCode === 130 ? "interrupted" : ended ? "completed" : "ready";
+	else if (ended && ended !== "completed") state = ended;
+	else if (!meta || (await optional(join(dir, "status")))) state = "unknown";
+	else if (!pid) state = Date.now() - (await stat(dir)).mtimeMs > START_GRACE ? "unknown" : "pending";
+	else if (await ownsOutput(dir, pid)) state = "running";
+	else state = (await returnedToTerminal(dir)) ? "interrupted" : "unknown";
 	const finishedAt = exitCode !== null ? (await stat(join(dir, "status"))).mtimeMs : ended ? Date.now() : undefined;
 	return {
 		id: basename(dir),
-		startedAt: Math.floor(meta.mtimeMs),
+		startedAt,
 		...(finishedAt !== undefined ? { finishedAt: Math.floor(finishedAt) } : {}),
 		state,
 		exitCode,
 	};
 }
-async function describeRun(dir: string, ended?: "exited" | "interrupted"): Promise<RunInfo> {
+async function describeRun(dir: string, ended?: End): Promise<RunInfo> {
 	const [summary, command, output, cwd, conversation] = await Promise.all([
 		liveSummary(dir, ended),
-		readFile(join(dir, "command"), "utf8"),
+		optional(join(dir, "command")),
 		preview(dir),
 		optional(join(dir, "cwd")),
 		optional(join(dir, "conversation")),
@@ -241,7 +298,7 @@ export async function latestRunSummary(pane: HerdrPane): Promise<ShellRunSummary
 // Publish before removing pending. A reader sees either version and deduplicates by run id.
 async function archive(root: string, dir: string, ended?: "exited" | "interrupted") {
 	if (process.env.PI_HERDR_HISTORY === "0") return;
-	const record = await describeRun(dir, ended);
+	const record = await describeRun(dir, ended ?? "completed");
 	const saved = (await history(root)).filter((r) => r.id !== record.id);
 	const staging = join(dir, "history.tmp");
 	await writeFile(staging, JSON.stringify([record, ...saved].slice(0, HISTORY_LIMIT)), { mode: 0o600, flag: "wx" });
@@ -249,6 +306,7 @@ async function archive(root: string, dir: string, ended?: "exited" | "interrupte
 }
 
 async function release(root: string, dir: string) {
+	prefixes.delete(dir);
 	await rm(join(root, "pending"), { force: true });
 	await rm(dir, { recursive: true, force: true });
 }
@@ -293,6 +351,12 @@ export async function runCommand(
 		let dir = join(root, previous);
 		if (command === undefined) {
 			if (!previous) throw new Error("No pending Herdr command to collect");
+			if (
+				!(await optional(join(dir, "started"))).trim() &&
+				(await status(dir)) === null &&
+				Date.now() - (await stat(join(root, "pending"))).mtimeMs > START_GRACE
+			)
+				throw new Error("Herdr command start unconfirmed. Inspect the pane before submitting a new command.");
 		} else {
 			if (previous) {
 				if ((await status(dir)) === null && !(await returnedToTerminal(dir))) {
@@ -301,8 +365,15 @@ export async function runCommand(
 					const started = (await optional(join(dir, "started"))).trim();
 					const age = await lstat(dir)
 						.then((info) => Date.now() - info.mtimeMs)
-						.catch(() => 0);
-					if (started !== "" || age < 5000)
+						.catch(async () => Date.now() - (await stat(join(root, "pending"))).mtimeMs);
+					if (
+						started !== "" ||
+						age < START_GRACE ||
+						(await stat(join(dir, "output")).then(
+							() => true,
+							(e) => e.code !== "ENOENT",
+						))
+					)
 						throw new Error(
 							"Herdr shell is busy or completion is unconfirmed. Omit command to keep waiting, or inspect the pane.",
 						);
@@ -363,4 +434,25 @@ async function collect(root: string, dir: string, timeoutMs: number, alive?: () 
 		await release(root, dir);
 	}
 	return { runId: basename(dir), exitCode, timedOut, interrupted, exited, ...output };
+}
+
+/** Read only private status metadata. Stop watching if the original launch was collected or superseded. */
+export async function pendingResult(key: string, runId: string, conversation: string) {
+	if (!/^[a-f0-9]{64}$/.test(key) || !/^run-[a-zA-Z0-9]+$/.test(runId)) return;
+	const root = join(tmpdir(), `pi-herdr-${key}`);
+	try {
+		await checkDirectory(root);
+	} catch {
+		return;
+	}
+	const dir = join(root, runId);
+	if (
+		(await optional(join(root, "pending"))) !== runId ||
+		(await optional(join(dir, "conversation"))) !== conversation
+	)
+		return;
+	const summary = await liveSummary(dir);
+	if (summary.state === "interrupted") return "was interrupted";
+	if (summary.state !== "ready" || summary.exitCode === null) return "retry";
+	return `finished with exit code ${summary.exitCode}`;
 }

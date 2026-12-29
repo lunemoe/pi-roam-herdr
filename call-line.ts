@@ -32,7 +32,9 @@ export const HerdrSubject = obj({
 	pane: str({ min: 1, max: 128 }),
 	shell: str({ min: 1, max: 32 }),
 	runId: opt(str({ max: 68, pattern: "^run-[a-zA-Z0-9]+$" })),
-	state: opt(oneOf("running", "pending", "timedOut", "interrupted", "exited", "completed", "failed")),
+	state: opt(
+		oneOf("running", "pending", "ready", "unknown", "timedOut", "interrupted", "exited", "completed", "failed"),
+	),
 	exitCode: opt(int({ min: 0, max: 255 })),
 });
 export type HerdrSubject = Static<typeof HerdrSubject>;

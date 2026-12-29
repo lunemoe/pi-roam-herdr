@@ -1669,3 +1669,48 @@
 .jobs .job button[aria-pressed] {
 	flex: none;
 }
+
+/* Preserve the same DOM and observer while the panel fills the browser viewport. */
+.panel[data-maximized] {
+	position: fixed;
+	inset: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	width: 100dvw;
+	height: 100dvh;
+	max-width: none;
+	max-height: none;
+	z-index: 100;
+}
+.panel .diagnostics {
+	width: min(330px, calc(100% - 16px));
+	padding: 12px;
+}
+.diagnostics header,
+.diagnostics dl div {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	gap: 8px;
+}
+.diagnostics dl div {
+	border-bottom: 1px solid var(--line);
+	padding-block: 6px;
+}
+.diagnostics dt {
+	color: var(--sub);
+}
+.diagnostics dd {
+	margin: 0;
+	font-variant-numeric: tabular-nums;
+}
+.diagnostics output {
+	color: var(--accent);
+}
+.diagnostics [data-error="true"] {
+	color: var(--danger);
+}
+.diagnostics p {
+	overflow-wrap: anywhere;
+}

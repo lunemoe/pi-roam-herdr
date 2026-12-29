@@ -9,6 +9,7 @@ import {
 	LayersIcon,
 	MonitoringIcon,
 	MoreHorizIcon,
+	OpenInFullIcon,
 	ReplyIcon,
 	SearchIcon,
 	SmartToyIcon,
@@ -22,6 +23,7 @@ import { FileLinks } from "@earendil-works/pi-roam/v1/web/files";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useHerdrState } from "./alerts.ts";
+import { Diagnostics } from "./diagnostics.tsx";
 import { IconButton } from "./icon-button.tsx";
 import { messages } from "./messages.ts";
 import {
@@ -45,6 +47,7 @@ import { useQuoteReview } from "./quote-review.tsx";
 import { SessionJobs } from "./session-jobs.tsx";
 import { Terminal } from "./terminal.tsx";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
+import { useMaximize } from "./use-maximize.ts";
 import { postJson } from "./use-poll.ts";
 
 type Props = SidePartProps<string | undefined>;
@@ -59,13 +62,14 @@ export function HerdrPaneView(props: Props) {
 function Panel({ session, conversation, route }: Props) {
 	const { t } = useMessages(messages);
 	const root = useRef<HTMLElement>(null);
+	const { maximized, toggleMaximize, restore } = useMaximize(root);
 	const [visible, setVisible] = useState(false);
 	const [width, setWidth] = useState(0);
 	const compact = width < 700;
 	const [view, update] = useAppearance();
 	const { size, wrap, theme } = view;
 	const [hide, setHide] = useState(false);
-	const [menu, setMenu] = useState<"switch" | "new" | "more" | "projectShell">();
+	const [menu, setMenu] = useState<"switch" | "new" | "more" | "projectShell" | "diagnostics">();
 	const menuButton = useRef<HTMLElement | null>(null);
 	const titleButton = useRef<HTMLButtonElement>(null);
 	const [busy, setBusy] = useState<"focus" | "create" | "manage" | "control">();
@@ -169,6 +173,17 @@ function Panel({ session, conversation, route }: Props) {
 		}, 7000);
 		return () => clearTimeout(timer);
 	}, [awaiting, gone]);
+	const job = selected?.lastRun;
+	const jobLabel =
+		job?.state === "running"
+			? t("activityRunning")
+			: job?.state === "pending"
+				? t("jobPending")
+				: job?.state === "ready"
+					? t("jobReady")
+					: job?.state === "unknown"
+						? t("jobUnknown")
+						: undefined;
 	const workspace = snapshot.workspaces?.find((w) => w.workspace_id === selected?.workspace_id);
 	const tab = snapshot.tabs?.find((item) => item.tab_id === selected?.tab_id);
 	const rail = !compact && !hide;
@@ -281,6 +296,8 @@ function Panel({ session, conversation, route }: Props) {
 		restart((n) => n + 1);
 	}
 	const canNavigate = visible && !expanded && !menu;
+	useCommand(paneCommands.maximizeCmd, canNavigate ? toggleMaximize : undefined);
+	useCommand(paneCommands.diagnosticsCmd, canNavigate ? () => toggle("diagnostics") : undefined);
 	useCommand(paneCommands.reconnectCmd, canNavigate ? reconnect : undefined);
 	useCommand(paneCommands.swapCmd, canNavigate && monitored && key ? () => pick(monitored) : undefined);
 	useCommand(paneCommands.previousCmd, canNavigate && previous ? () => pick(previous) : undefined);
@@ -341,12 +358,23 @@ function Panel({ session, conversation, route }: Props) {
 			className={s.panel}
 			ref={root}
 			data-herdr=""
+			data-maximized={maximized || undefined}
 			data-theme={theme}
 			aria-label={t("paneTitle")}
 			onKeyDown={(e) => {
 				if (e.key === "Escape" && menu) {
 					e.stopPropagation();
 					dismiss();
+				} else if (
+					e.key === "Escape" &&
+					maximized &&
+					!expanded &&
+					!find &&
+					!e.defaultPrevented &&
+					!(e.target instanceof HTMLTextAreaElement)
+				) {
+					e.stopPropagation();
+					restore();
 				}
 			}}
 		>
@@ -367,7 +395,13 @@ function Panel({ session, conversation, route }: Props) {
 						</IconButton>
 					)}
 					{returnToChat && (
-						<IconButton label={t("backToChat")} onClick={returnToChat}>
+						<IconButton
+							label={t("backToChat")}
+							onClick={() => {
+								restore();
+								returnToChat();
+							}}
+						>
 							<ChatBubbleIcon />
 						</IconButton>
 					)}
@@ -388,10 +422,18 @@ function Panel({ session, conversation, route }: Props) {
 								<KeyboardArrowDownIcon />
 							</strong>
 							{selected && (
-								<span className={s.path}>
-									{workspace?.label || selected.workspace_id}
-									<b>/</b>
-									{tab?.label || selected.tab_id}
+								<span className={s.path} title={selected.controlUntil ? t("takeHint") : t("runControlHint")}>
+									{jobLabel && selected.controlUntil !== null ? (
+										<>
+											{t(selected.controlUntil ? "manualControl" : "sharedControl")} · {jobLabel} · {job?.id}
+										</>
+									) : (
+										<>
+											{workspace?.label || selected.workspace_id}
+											<b>/</b>
+											{tab?.label || selected.tab_id}
+										</>
+									)}
 								</span>
 							)}
 						</span>
@@ -410,6 +452,13 @@ function Panel({ session, conversation, route }: Props) {
 							{waiting.length}
 						</button>
 					)}
+					<IconButton
+						label={maximized ? t("restorePanel") : t("maximize")}
+						active={maximized}
+						onClick={toggleMaximize}
+					>
+						{maximized ? <ViewColumn2Icon /> : <OpenInFullIcon />}
+					</IconButton>
 					<IconButton label={t("search")} active={find} disabled={!selected} onClick={() => setFind(!find)}>
 						<SearchIcon />
 					</IconButton>
@@ -432,11 +481,10 @@ function Panel({ session, conversation, route }: Props) {
 						<AddIcon />
 					</IconButton>
 					<IconButton
-						label={t("more")}
-						popup="menu"
-						expanded={menu === "more"}
-						disabled={!selected}
-						onClick={() => toggle("more")}
+						label={t(selected ? "more" : "diagnostics")}
+						popup={selected ? "menu" : "dialog"}
+						expanded={menu === "more" || menu === "diagnostics"}
+						onClick={() => toggle(selected ? "more" : "diagnostics")}
 					>
 						<MoreHorizIcon />
 					</IconButton>
@@ -616,7 +664,9 @@ function Panel({ session, conversation, route }: Props) {
 			{menu && (
 				<>
 					<button type="button" className={s.scrim} tabIndex={-1} aria-label={t("close")} onClick={dismiss} />
-					{menu === "switch" ? (
+					{menu === "diagnostics" ? (
+						<Diagnostics onClose={dismiss} />
+					) : menu === "switch" ? (
 						sidebar
 					) : menu === "new" || menu === "projectShell" ? (
 						<Create
@@ -636,6 +686,7 @@ function Panel({ session, conversation, route }: Props) {
 							<PaneActions
 								key={key}
 								pane={selected}
+								diagnostics={() => setMenu("diagnostics")}
 								{...{ snapshot, view, update, dismiss, manage, pinned, control, reconnect }}
 								disabled={unavailable}
 								togglePin={() => {

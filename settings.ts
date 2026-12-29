@@ -84,3 +84,23 @@ export function quoteText(name: string, id: string, text: string) {
 
 /** Only surface activity from shells owned by the current Pi session. */
 export const HerdrActivity = storedHerdr.preference<boolean>("activity", { version: 1, schema: bool(), default: true });
+
+/** Long-task notices: switch, minimum duration in seconds, and optional desktop notices (explicit permission). */
+export type NotifySettings = { readonly enabled: boolean; readonly seconds: number; readonly desktop: boolean };
+export const notifyDefaults: NotifySettings = { enabled: true, seconds: 30, desktop: false };
+
+/** Stored by Pi Roam; desktop notices stay off unless the person turns them on and the browser grants permission. */
+export const HerdrNotify = storedHerdr.preference<NotifySettings>("notify", {
+	version: 1,
+	schema: obj({ enabled: bool(), seconds: int({ min: 5, max: 3600 }), desktop: bool() }),
+	default: notifyDefaults,
+});
+
+export function readNotify(value: unknown): NotifySettings {
+	const v = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+	const seconds =
+		typeof v.seconds === "number" && Number.isInteger(v.seconds) && v.seconds >= 5 && v.seconds <= 3600
+			? v.seconds
+			: notifyDefaults.seconds;
+	return { enabled: v.enabled !== false, seconds, desktop: v.desktop === true };
+}

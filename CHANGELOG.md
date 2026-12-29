@@ -1,7 +1,21 @@
 ## [Unreleased]
 
+## [0.8.0]
+
+### Added
+
+- Configure long-task alerts, opt into desktop notifications and request a one-time agent wake after a tool timeout.
+- Switch between current-session and all-session jobs and check input control on each shell.
+- Fit live observers to the panel while keeping the real terminal grid visible. Use touch Ctrl and Alt modifiers and a compact landscape toolbar.
+- Confirm an interrupt for a specific running command. Distinguish jobs waiting to start, running, ready for collection, interrupted and unverified. Reopen a pending job across worker reloads.
+- Review a failure report with the command, directory, exit status and retained logs before adding it to a draft.
+- Maximize a terminal, restore it to the sidebar and inspect connection health from the panel.
+- Search retained history using regular expressions, step through matches and inspect surrounding lines.
+- Check a running installation with the disposable two-shell regression script in the repository.
+
 ### Changed
 
+- Share simultaneous read-only snapshots and reuse character counts for repeated waits on large output.
 - Show **Herdr** in Pi Roam across commands, tabs, tool cards, settings and quote previews. The plugin ID and npm package remain `pi-roam-herdr`.
 
 ### Fixed

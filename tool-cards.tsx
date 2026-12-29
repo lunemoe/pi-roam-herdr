@@ -25,7 +25,9 @@ import {
 
 const stateMessages = {
 	running: "activityRunning",
-	pending: "activityRunning",
+	pending: "jobPending",
+	ready: "jobReady",
+	unknown: "jobUnknown",
 	timedOut: "waitTimedOut",
 	completed: "activityDone",
 	failed: "activityFailed",

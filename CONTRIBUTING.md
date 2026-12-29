@@ -28,10 +28,28 @@ Use a new disposable named shell in the current Pi session for live checks. Keep
 
 ### Live shell checks
 
+For an installed plugin, run `scripts/live-check.js` in Pi Roam Code Mode. This check requires a local Linux Bash shell, Node.js and `/usr/bin/sleep`. Review the script first, then run this snippet from the repository root in a trusted checkout.
+
+```js
+const source = await tools.read({path: "scripts/live-check.js"});
+const liveCheck = new Function(source.replace("export default liveCheck;", "return liveCheck;"))();
+return await liveCheck(tools);
+```
+
+It checks two disposable shells, output, timeout and collection, then interrupts a test sleep and verifies reuse. It tries to close only the shells it created, skipping any that have moved or are under manual control. If interrupted, use `list` to review any remaining shells before closing them.
+
+For the page, use the following additional checks.
+
+- Open an active sleep from a tool card. Expand its record, cancel the interrupt confirmation once, then confirm it. Check that its ID matches the collected result and the old record can no longer be interrupted.
+- Maximize and restore the panel with the second shell monitored. Check the two screens and confirm only the primary accepts input. Open **Connection diagnostics** and refresh the snapshot.
+- Test a valid and invalid regular expression in output and command history. Open a failure report and cancel before inserting it. Check both narrow and wide layouts.
 - Use `run` with `printf 'before\033]8;;https://example.org\033\\链接\033]8;;\033\\after\n'`. Check that the result, its `preview` and the quote review all show `before链接after`. Cancel the review.
 - Run `node -e 'process.stdout.write("🧪".repeat(32000)+"!")'`. Check `output.isWellFormed()`, length 63,999 and `skipped === 2` on the full result.
 - Use `send` with `printf 'sample-%02d\n' {1..35}` and Enter. Once the prompt settles, `read` 200, 10 and 200 lines in sequence. The last two reads should both have `new === false`.
 - Run `echo before; /usr/bin/sleep 45` with a one-second timeout. The explicit path avoids shell functions that defer interrupts. Check that `preview` still works and a new command is refused. Send `ctrl+c`, wait for the prompt, then collect with `run` and no command. Verify the same `runId`, `interrupted === true` and a successful subsequent `run`. On Linux with ble.sh, also check recovery when Bash skips writing the exit status.
+
+- Set the long-task threshold to 10 s, verify a completed 11 s command below the composer, then restore the previous threshold. Leave desktop permissions unchanged unless explicitly testing them in a disposable browser.
+- In a disposable session use `run({shell,command:"/usr/bin/sleep 30 && echo done",timeout:1,wake:true})`. Verify `watching`, reload the plugin while the job runs and check that the plugin posts exactly one status to the originating conversation. Match the ID with `list` and collect the output once. Repeat with a nonzero exit code. The message itself must contain no command text or logs.
 
 ## Pull requests
 

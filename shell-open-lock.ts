@@ -60,7 +60,7 @@ async function withDatabaseLock<T>(session: string, task: () => Promise<T>): Pro
 				const busy =
 					code === 5 || code === 6 || /database is locked|SQLITE_BUSY/i.test(String((error as Error).message));
 				if (!busy) throw error;
-				if (Date.now() >= until) throw new Error("herdr: timed out waiting for another shell open in this session");
+				if (Date.now() >= until) throw new Error("herdr: timed out waiting for another shell operation");
 				await delay(25 + Math.floor(Math.random() * 25));
 			}
 		}
@@ -81,4 +81,9 @@ async function withDatabaseLock<T>(session: string, task: () => Promise<T>): Pro
 /** Runs `task` holding the session's shell-open lock; waits at most ~15 s for another process to finish. */
 export function withShellOpenLock<T>(session: string, task: () => Promise<T>): Promise<T> {
 	return withDatabaseLock(session, task);
+}
+
+/** Serialize admission of new agent input against the owner's per-run Ctrl+C check and delivery. */
+export function withTerminalWriteLock<T>(terminal: string, task: () => Promise<T>): Promise<T> {
+	return withDatabaseLock(`terminal/${terminal}`, task);
 }

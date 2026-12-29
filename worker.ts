@@ -4,11 +4,18 @@
 
 import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
-import { SessionHarness, switchedTools, switchesTools } from "@earendil-works/pi-roam/v1/worker/harness";
+import { defineExtension, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import {
+	HarnessPlugins,
+	SessionHarness,
+	SessionSettings,
+	switchedTools,
+	switchesTools,
+} from "@earendil-works/pi-roam/v1/worker/harness";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { herdrPlugin } from "./plugin.ts";
 import { herdrTools } from "./tools.ts";
+import { wakeTask } from "./wake.ts";
 
 export default defineFacet((host, self) => {
 	switchesTools(self, HerdrToolsKind, {
@@ -23,11 +30,15 @@ export default defineFacet((host, self) => {
 	contribute(host, herdrPlugin.id("agent"), (self) => {
 		const session = self.registry(WorkerRuntime).value.session;
 		const harness = self.registry(SessionHarness);
+		const completion = wakeTask(self.registry(SessionSettings));
+		self.contribute(HarnessPlugins, [defineExtension({ name: herdrPlugin.id("tasks"), tasks: [completion] })]);
 		switchedTools(
 			self,
 			HerdrToolsKind,
-			herdrTools(session, async (conversation, context) =>
-				harness.value?.location(conversationKey(conversation), context),
+			herdrTools(
+				session,
+				async (conversation, context) => harness.value?.location(conversationKey(conversation), context),
+				completion,
 			),
 		);
 	});

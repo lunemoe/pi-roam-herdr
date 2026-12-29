@@ -16,6 +16,7 @@ import {
 	CREATE_PATH,
 	FOCUS_PATH,
 	INPUT_PATH,
+	INTERRUPT_PATH,
 	MANAGE_PATH,
 	PANE_PATH,
 	STATE_PATH,
@@ -133,6 +134,11 @@ async function calls(): Promise<string[][]> {
 
 const routes = [
 	{ method: "GET", path: STATE_PATH },
+	{
+		method: "POST",
+		path: INTERRUPT_PATH,
+		body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", runId: "run-a1" }),
+	},
 	{ method: "GET", path: `${PANE_PATH}?pane=w1:p1` },
 	{ method: "POST", path: INPUT_PATH, body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", text: "x" }) },
 	{ method: "POST", path: CREATE_PATH, body: JSON.stringify({ kind: "workspace" }) },
@@ -155,8 +161,10 @@ it("admits only the owner on every route", async () => {
 	for (const route of routes) {
 		const response = await call(route.path, { method: route.method, body: route.body }, ownerToken);
 		assert.equal(response.status, 200, `owner ${route.method} ${route.path}`);
-		assert.equal((await response.json()).ok, true);
+		// The owner reaches the interrupt handler, but this pane has no matching live job.
+		assert.equal((await response.json()).ok, route.path !== INTERRUPT_PATH);
 	}
+	assert.ok(!(await calls()).some((args) => args.includes("ctrl+c")));
 });
 
 it("reads JSON-looking pane output verbatim", async () => {

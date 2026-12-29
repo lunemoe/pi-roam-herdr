@@ -8,21 +8,30 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { usePaneConversations } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useOpenConversation } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useId, useMemo, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { failedRun } from "./activity.tsx";
+import { refreshHerdr } from "./alerts.ts";
 import { messages } from "./messages.ts";
 import { paneName } from "./navigation.ts";
 import { fileReferences } from "./output-path.ts";
-import { RUNS_PATH } from "./paths.ts";
+import { INTERRUPT_PATH, RUNS_PATH } from "./paths.ts";
 import { quoteText } from "./preferences.ts";
 import type { Quote } from "./quote-review.tsx";
 import { useRunFilter } from "./run-filter.tsx";
 import s from "./run-history.module.css";
 import { runMessages } from "./run-messages.ts";
 import type { HerdrPane, RunInfo } from "./types.ts";
-import { usePoll } from "./use-poll.ts";
+import { postJson, usePoll } from "./use-poll.ts";
 
-const STATES: ReadonlySet<string> = new Set(["pending", "running", "completed", "interrupted", "exited"]);
+const STATES: ReadonlySet<string> = new Set([
+	"pending",
+	"running",
+	"ready",
+	"unknown",
+	"completed",
+	"interrupted",
+	"exited",
+]);
 const CLOCK = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 /** Keep only well-formed runs, newest first, one per id. */
@@ -58,9 +67,9 @@ function duration(run: RunInfo) {
 	if (run.finishedAt === undefined) return "";
 	const ms = Math.max(0, run.finishedAt - run.startedAt);
 	if (ms < 1000) return `${ms} ms`;
-	const seconds = ms / 1000;
+	const seconds = Math.round(ms / 100) / 10;
 	if (seconds < 60) return `${seconds.toFixed(1)} s`;
-	return `${Math.floor(seconds / 60)}m ${Math.round(seconds % 60)}s`;
+	return `${Math.floor(Math.round(seconds) / 60)}m ${Math.round(seconds) % 60}s`;
 }
 
 /** The draft text for one run: its command and kept output; nothing is sent or executed. */
@@ -72,11 +81,52 @@ function runDraft(pane: HerdrPane, run: RunInfo) {
 	return quoteText(paneName(pane), pane.pane_id, lines.join("\n"));
 }
 
+function Interrupt({ pane, runId, refresh }: { pane: HerdrPane; runId: string; refresh: () => void }) {
+	const { t } = useMessages(runMessages);
+	const { t: ui } = useMessages(messages);
+	const [phase, setPhase] = useState<"idle" | "confirm" | "sending" | "sent" | "error">("idle");
+	async function send() {
+		setPhase("sending");
+		try {
+			await postJson(
+				INTERRUPT_PATH,
+				{ pane: pane.pane_id, terminal: pane.terminal_id, runId },
+				AbortSignal.timeout(15000),
+			);
+			setPhase("sent");
+		} catch {
+			setPhase("error");
+		}
+		refreshHerdr();
+		refresh();
+	}
+	return (
+		<div className={s.interrupt}>
+			{(phase === "sent" || phase === "error") && (
+				<output>{t(phase === "sent" ? "interruptSent" : "interruptFailed")}</output>
+			)}
+			{phase === "confirm" && (
+				<button type="button" onClick={() => setPhase("idle")}>
+					{ui("cancel")}
+				</button>
+			)}
+			<button
+				type="button"
+				disabled={phase === "sending"}
+				onClick={() => (phase === "confirm" ? void send() : setPhase("confirm"))}
+			>
+				{t(phase === "confirm" ? "confirmInterrupt" : "interrupt")}
+			</button>
+		</div>
+	);
+}
+
 /**
  * Local command history for a session shell, shown inside the terminal: one compact summary line, expanded into a
  * bounded list with live output. Empty or failed requests render nothing and leave the terminal unobstructed.
  */
 export function RunHistory({
+	canInterrupt,
 	originSession,
 	runId,
 	clearRun,
@@ -86,6 +136,7 @@ export function RunHistory({
 	quote,
 }: {
 	pane: HerdrPane;
+	canInterrupt?: boolean;
 	originSession?: SessionId;
 	runId?: string;
 	clearRun?: () => void;
@@ -105,13 +156,18 @@ export function RunHistory({
 	// The shared snapshot already tells us when the latest run changes. Read a collapsed summary only on change.
 	const latestRun = pane.lastRun;
 	const revision = latestRun ? `${latestRun.id}-${latestRun.state}` : "";
-	const { body, error } = usePoll(
+	const { body, error, refresh } = usePoll(
 		`${address}&rev=${encodeURIComponent(revision)}${open ? "" : "&summary=1"}`,
 		open && (latestRun?.state === "running" || latestRun?.state === "pending") ? 1200 : 0,
 		visible && !!terminal && (open || !!revision),
 	);
 	const runs = useMemo(() => readRuns(body?.runs), [body]);
 	const filter = useRunFilter(runs);
+	const match = useRef<HTMLElement>(null);
+	const matchId = filter.current?.id;
+	useLayoutEffect(() => {
+		if (matchId) match.current?.scrollIntoView({ block: "nearest" });
+	}, [matchId]);
 	const linked = runId ? runs.find((r) => r.id === runId) : undefined;
 	if (runId && body && !linked && !error)
 		return (
@@ -124,7 +180,7 @@ export function RunHistory({
 		);
 	if (!runs.length || error || (!open && !latestRun)) return null;
 	const ordered =
-		linked && filter.filtered.includes(linked)
+		!filter.current && linked && filter.filtered.includes(linked)
 			? [linked, ...filter.filtered.filter((r) => r !== linked)]
 			: filter.filtered;
 	const latest = ordered[0];
@@ -187,6 +243,8 @@ export function RunHistory({
 							<article
 								className={s.run}
 								key={run.id}
+								ref={run === filter.current ? match : undefined}
+								data-match={run === filter.current || undefined}
 								data-run={run.id}
 								data-linked={run === linked}
 								data-failed={failed}
@@ -194,7 +252,7 @@ export function RunHistory({
 								<div className={s.head}>
 									<code className={s.command}>{run.command}</code>
 									<span className={s.state} data-state={run.state}>
-										{failed ? ui("activityFailed") : stateLabel(run)}
+										{stateLabel(run)}
 									</span>
 									<time className={s.time} dateTime={new Date(run.startedAt).toISOString()}>
 										{CLOCK.format(new Date(run.startedAt))}
@@ -209,6 +267,12 @@ export function RunHistory({
 											{exit}
 										</span>
 									)}
+									{canInterrupt &&
+										run.state === "running" &&
+										latestRun?.id === run.id &&
+										latestRun.state === "running" && (
+											<Interrupt pane={pane} runId={run.id} refresh={() => refresh.current()} />
+										)}
 									{originSession && run.conversation && (
 										<SourceConversation session={originSession} id={run.conversation} />
 									)}
@@ -216,7 +280,11 @@ export function RunHistory({
 										<button
 											type="button"
 											className={s.quote}
-											onClick={() => quote(`${ui("diagnosePrompt")}\n${runDraft(pane, run)}`)}
+											onClick={() =>
+												quote(
+													`${ui("diagnosePrompt")}\n${run.id} · ${stateLabel(run)} · ${new Date(run.startedAt).toISOString()}${spent ? ` · ${spent}` : ""}\n${runDraft(pane, run)}`,
+												)
+											}
 										>
 											{ui("diagnose")}
 										</button>
@@ -234,6 +302,7 @@ export function RunHistory({
 										</button>
 									)}
 								</div>
+								{run.state === "unknown" && <p className={s.skipped}>{t("unknownHint")}</p>}
 								{run.skipped > 0 && <p className={s.skipped}>{t("skipped", run.skipped)}</p>}
 								{run.output.trim() ? (
 									<pre className={s.output}>{run.output.trimEnd()}</pre>

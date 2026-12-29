@@ -27,3 +27,13 @@ A pending quote stays in page memory until discarded, inserted or unmounted. Rev
 A 15-minute hold blocks new `run`, `send`, `prompt` and `close` operations through this plugin's agent tools. Already submitted input, running processes, read access, collection of existing jobs and other Herdr clients remain active. The owner can renew or release a hold. An unreadable control record prevents agent writes.
 
 Server and worker processes need the same private temporary storage and Herdr target for coordination. A per-session SQLite lock serializes shell creation. The lock database stores no command text or output. Control records are separate and keyed by stable terminal ID.
+
+## Interrupts and task summaries
+
+The owner can request Ctrl+C for a running local job in the primary pane. The server checks the stable terminal ID and pending run ID under a lock shared with agent input. The request sends a terminal key. A program can ignore or defer it, and another Herdr client can still change the foreground process. Verify the resulting status before retrying a command.
+
+The all-sessions overview uses the owner-only snapshot. Selecting a command loads its retained preview, which can include sensitive output from another Pi session. Always review which conversation will receive any quoted output.
+
+Desktop notifications require browser permission and may show a shell name, elapsed time, status and exit code on a lock screen. Leave them off for sensitive shell names. When enabled, the browser keeps a bounded list of recently notified run IDs and times for duplicate suppression.
+
+`wake: true` on a new command authorizes a background Pi Durable task to resume the originating conversation after the command ends. A wake can incur model usage and continues under that conversation's permissions. It carries a generated job ID and status only. Treat any output you later retrieve as untrusted, including text in diagnostic drafts.

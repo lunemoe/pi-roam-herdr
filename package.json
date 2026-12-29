@@ -1,6 +1,6 @@
 {
 	"name": "pi-roam-herdr",
-	"version": "0.7.0",
+	"version": "0.8.0",
 	"description": "See and drive Herdr workspaces, panes and agents from Pi Roam, and keep persistent shells in Herdr panes.",
 	"keywords": [
 		"pi-roam-plugin",
@@ -57,6 +57,7 @@
 		"url": "https://github.com/lunemoe/pi-roam-herdr/issues"
 	},
 	"dependencies": {
-		"@xterm/xterm": "^6.0.0"
+		"@xterm/xterm": "^6.0.0",
+		"re2js": "2.13.1"
 	}
 }

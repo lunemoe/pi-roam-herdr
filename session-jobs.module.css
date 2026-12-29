@@ -1,0 +1,263 @@
+/* Session jobs overview: current/all scope switch, rows with source session, control state, time and counts. */
+.jobs {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	border-bottom: 1px solid var(--line, rgba(128, 128, 128, 0.2));
+	padding: 2px 0;
+	color: var(--sub, #536463);
+	font-size: 12px;
+	container-type: inline-size;
+}
+.head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 4px;
+	min-width: 0;
+}
+.summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 5px;
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 6px 7px;
+	text-align: left;
+}
+.summary strong {
+	font-weight: 550;
+	color: var(--ink, #1c2d2f);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+	margin-right: auto;
+}
+.summary svg {
+	width: 15px;
+	height: 15px;
+	flex: none;
+}
+.jobs [data-job] {
+	font-size: 11.5px;
+	line-height: 1.4;
+	white-space: nowrap;
+	padding: 2px 4px;
+	border-radius: 4px;
+	font-variant-numeric: tabular-nums;
+}
+.jobs [data-job="live"],
+.jobs [data-job="running"],
+.jobs [data-job="pending"] {
+	background: var(--blue-tint, #e1edfc);
+	color: var(--blue, #1f5fa8);
+}
+.jobs [data-job="error"],
+.jobs [data-job="failed"] {
+	background: color-mix(in srgb, var(--danger, #b42d38) 9%, transparent);
+	color: var(--danger, #b42d38);
+}
+.jobs [data-job="ready"] {
+	background: var(--gold, #fff0db);
+	color: var(--amber, #8f4500);
+}
+.jobs [data-job="unknown"] {
+	background: var(--soft, rgba(128, 128, 128, 0.1));
+	color: var(--sub, #536463);
+}
+.jobs [data-job="manual"] {
+	background: var(--herdr-tint, #e0f3ec);
+	color: var(--accent, #067565);
+}
+.jobs [data-job="done"],
+.jobs [data-job="stopped"] {
+	color: var(--accent, #067565);
+}
+.scopes {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	flex: 0 1 auto;
+	padding: 0 6px 2px 7px;
+	min-width: 0;
+}
+.scopes button {
+	padding: 3px 7px;
+	min-height: 26px;
+	border-radius: 6px;
+	font-size: 11.5px;
+	white-space: nowrap;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.scopes button[aria-pressed="true"] {
+	color: var(--accent, #067565);
+	background: var(--herdr-tint, #e0f3ec);
+}
+.rows {
+	max-height: 260px;
+	overflow: auto;
+	overscroll-behavior: contain;
+	scrollbar-color: var(--line, rgba(128, 128, 128, 0.2)) transparent;
+}
+.rows small {
+	display: block;
+	padding: 3px 7px;
+	font-size: 11.5px;
+}
+.none {
+	margin: 0;
+	padding: 4px 7px 8px;
+	font-size: 11.5px;
+}
+.job {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+	width: 100%;
+}
+.job[data-other] .main strong {
+	color: var(--sub, #536463);
+}
+.job .open {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 5px 7px;
+	min-height: 32px;
+	text-align: left;
+}
+.job .watch {
+	flex: none;
+	padding: 5px;
+	min-height: 32px;
+}
+.job .watch[aria-pressed="true"] {
+	color: var(--accent, #067565);
+	background: var(--herdr-tint, #e0f3ec);
+}
+.tile {
+	flex: none;
+	display: inline-flex;
+	color: var(--accent, #067565);
+}
+.job[data-other] .tile {
+	color: var(--sub, #536463);
+}
+.tile svg {
+	width: 15px;
+	height: 15px;
+}
+.main {
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+.main strong {
+	display: block;
+	font-weight: 550;
+	color: var(--ink, #1c2d2f);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+.meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2px 4px;
+	min-width: 0;
+	font-size: 11px;
+}
+.other,
+.hold {
+	min-width: 0;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 1px 4px;
+	border-radius: 4px;
+}
+.other {
+	background: var(--soft, rgba(128, 128, 128, 0.1));
+	color: var(--sub, #536463);
+}
+.hold[data-hold="auto"] {
+	color: var(--sub, #536463);
+	padding-left: 0;
+}
+.hold[data-hold="manual"] {
+	background: var(--herdr-tint, #e0f3ec);
+	color: var(--accent, #067565);
+}
+.hold[data-hold="error"] {
+	background: color-mix(in srgb, var(--danger, #b42d38) 9%, transparent);
+	color: var(--danger, #b42d38);
+}
+.state {
+	flex: none;
+	max-width: 40%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.time {
+	flex: none;
+	font-size: 11px;
+	color: var(--sub, #536463);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+/* Narrow panes and rail mode: the time drops onto its own line instead of pushing the row wide. */
+@container (max-width: 280px) {
+	.job .open {
+		flex-wrap: wrap;
+		row-gap: 2px;
+	}
+	.main {
+		flex: 1 1 60%;
+	}
+	.state,
+	.time {
+		flex: 0 0 auto;
+	}
+	.time {
+		margin-left: auto;
+	}
+}
+@container (max-width: 180px) {
+	.scopes {
+		flex-wrap: wrap;
+	}
+	.job .open > [data-job] {
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+}
+@media (pointer: coarse) {
+	.summary,
+	.job .open,
+	.job .watch,
+	.scopes button {
+		min-height: 36px;
+	}
+}
+@media (prefers-reduced-motion: no-preference) {
+	.summary svg,
+	.job .open,
+	.scopes button {
+		transition:
+			background-color 120ms ease,
+			color 120ms ease;
+	}
+}

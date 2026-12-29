@@ -28,6 +28,11 @@ import type { useHerdrFiles } from "./pi-files.tsx";
 import { quoteText } from "./preferences.ts";
 import type { Quote } from "./quote-review.tsx";
 import { RunHistory } from "./run-history.tsx";
+import tcss from "./terminal.module.css";
+import { contextAround, findLines } from "./terminal-find.ts";
+import { combineKey, type StickyModifier } from "./terminal-keys.ts";
+import { terminalMessages } from "./terminal-messages.ts";
+import { liveSize, type ObserverSize, observerSize, sameSize } from "./terminal-size.ts";
 import type { HerdrPane } from "./types.ts";
 import { useLive } from "./use-live.ts";
 import { postJson, usePoll } from "./use-poll.ts";
@@ -128,16 +133,64 @@ export function Terminal({
 	closeFind,
 }: Props) {
 	const { t } = useMessages(messages);
+	const { t: tt } = useMessages(terminalMessages);
 	const id = pane.pane_id;
 	const [history, setHistory] = useState(false);
 	const [attempt, retry] = useState(0);
+	const surface = useRef<HTMLDivElement>(null);
+	const direct = useRef<HTMLTextAreaElement>(null);
+	const search = useRef<HTMLInputElement>(null);
+	const scroll = useRef<HTMLPreElement>(null);
+	// Observer size: fitted to the visible output box and the rendered monospace cell, debounced so dragging a split or
+	// raising the soft keyboard asks for a few sizes, not one per frame. The real PTY is never resized.
+	const [fitted, setFitted] = useState<ObserverSize>();
+	const sizeNow = liveSize(fitted, pane.viewport, pane.scroll?.viewport_rows);
 	const live = useLive(
 		id,
-		pane.scroll?.viewport_rows,
+		sizeNow.cols,
+		sizeNow.rows,
 		visible && !disconnected,
 		reconnect + attempt,
 		pane.terminal_id,
 	);
+	useLayoutEffect(() => {
+		const node = surface.current;
+		if (!node) return;
+		const measure = () => {
+			if (size <= 0) return;
+			const viewport = scroll.current;
+			if (!viewport) return;
+			const style = getComputedStyle(viewport);
+			const width =
+				viewport.clientWidth - parseFloat(style.paddingLeft || "0") - parseFloat(style.paddingRight || "0");
+			const height =
+				viewport.clientHeight - parseFloat(style.paddingTop || "0") - parseFloat(style.paddingBottom || "0");
+			const probe = document.createElement("span");
+			probe.textContent = "MMMMMMMMMM";
+			probe.setAttribute("aria-hidden", "true");
+			probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;white-space:pre;font:${style.font || `${style.fontSize} / ${style.lineHeight} ${style.fontFamily}`}`;
+			node.appendChild(probe);
+			const rect = probe.getBoundingClientRect();
+			probe.remove();
+			const next = observerSize(width, height, rect.width / 10, rect.height);
+			if (!next) return;
+			setFitted((prev) => (sameSize(prev, next) ? prev : next));
+		};
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const schedule = () => {
+			clearTimeout(timer);
+			timer = setTimeout(measure, 200);
+		};
+		const observer = new ResizeObserver(schedule);
+		observer.observe(scroll.current ?? node);
+		window.visualViewport?.addEventListener("resize", schedule);
+		measure();
+		return () => {
+			observer.disconnect();
+			window.visualViewport?.removeEventListener("resize", schedule);
+			clearTimeout(timer);
+		};
+	}, [size]);
 	const showLive = !!live && !history && !find;
 	const {
 		body,
@@ -153,18 +206,37 @@ export function Terminal({
 	const [frozen, setFrozen] = useState<ReturnType<typeof parseAnsi>>();
 	const recent = useMemo(() => parseAnsi(latest), [latest]);
 	const screen = frozen ?? (showLive ? live : recent);
-	const scroll = useRef<HTMLPreElement>(null);
-	const direct = useRef<HTMLTextAreaElement>(null);
-	const search = useRef<HTMLInputElement>(null);
 	const [query, setQuery] = useState("");
+	const [regex, setRegex] = useState(false);
+	const [contextOpen, setContextOpen] = useState(false);
 	const [match, setMatch] = useState(0);
-	const term = find ? query.toLowerCase() : "";
-	const hits = useMemo(
-		() => (term ? screen.plain.split("\n").flatMap((line, i) => (line.toLowerCase().includes(term) ? [i] : [])) : []),
-		[term, screen],
+	const lines = useMemo(() => screen.plain.split("\n"), [screen.plain]);
+	const searched = useMemo(
+		() => (find ? findLines(lines, query, regex) : { hits: [] as readonly number[] }),
+		[find, lines, query, regex],
 	);
+	const hits = searched.hits;
 	const index = match % Math.max(1, hits.length);
 	const hit = hits[index];
+	const context = useMemo(
+		() => (contextOpen && !searched.error ? contextAround(lines, hit) : []),
+		[contextOpen, searched.error, lines, hit],
+	);
+	const [modifier, setModifier] = useState<StickyModifier | null>(null);
+	const [keyboard, setKeyboard] = useState(false);
+	useEffect(() => {
+		const view = window.visualViewport;
+		if (!view) return;
+		const check = () => {
+			const raised = window.innerHeight - view.height > 120;
+			setKeyboard(raised);
+			if (raised) surface.current?.style.setProperty("--keyboard-height", `${Math.floor(view.height)}px`);
+			else surface.current?.style.removeProperty("--keyboard-height");
+		};
+		view.addEventListener("resize", check);
+		check();
+		return () => view.removeEventListener("resize", check);
+	}, []);
 	const [showKeys, setShowKeys] = useState(() => matchMedia("(pointer: coarse)").matches);
 	const [failure, setFailure] = useState("");
 	const [notice, setNotice] = useState("");
@@ -188,6 +260,12 @@ export function Terminal({
 	useEffect(() => {
 		if (disabled) queue.discard();
 	}, [disabled, queue]);
+	useEffect(() => {
+		if (disabled || !showKeys || find) setModifier(null);
+	}, [disabled, showKeys, find]);
+	useEffect(() => {
+		if (!find) setContextOpen(false);
+	}, [find]);
 	function jump() {
 		setHistory(false);
 		setFrozen(undefined);
@@ -220,6 +298,12 @@ export function Terminal({
 	function key(name: string) {
 		if (!disabled) {
 			jump();
+			if (modifier) {
+				const combined = combineKey(modifier, name);
+				setModifier(null);
+				queue.push({ keys: [combined ?? name] });
+				return;
+			}
 			queue.push({ keys: [name] });
 		}
 	}
@@ -268,12 +352,13 @@ export function Terminal({
 		if (reviewing) preview.current?.focus();
 	}, [reviewing]);
 	const historyText = useMemo(() => {
-		const lines = screen.plain.trimEnd().split("\n");
-		const filtered = term ? lines.filter((line) => line.toLowerCase().includes(term)) : lines;
-		return filtered.join("\n").slice(-12000);
-	}, [screen.plain, term]);
+		const matched = hits.length ? hits.flatMap((line) => [lines[line]]) : lines;
+		return matched.join("\n").slice(-12000);
+	}, [lines, hits]);
 	const selectedLines = selection ? selection.split("\n").length : 0;
 	const overlay = reviewing || references;
+	const active = !!query && !searched.error;
+	const term = active ? query : "";
 
 	const status =
 		disconnected || error
@@ -289,13 +374,16 @@ export function Terminal({
 							: "snapshot";
 	return (
 		<div
-			className={s.terminal}
+			ref={surface}
+			className={`${s.terminal} ${tcss.terminal}`}
 			data-direct={capturing}
-			data-frozen={frozen !== undefined && !term ? "true" : undefined}
+			data-keyboard={keyboard ? "true" : undefined}
+			data-frozen={frozen !== undefined && !active ? "true" : undefined}
 		>
 			<div className={s.surface} inert={overlay}>
 				{pane.terminal_id && pane.tokens?.pi_roam_shell && pane.tokens.pi_roam_session && !disconnected && (
 					<RunHistory
+						canInterrupt={pane.supportsInterrupt && !monitor && !disconnected && visible}
 						key={runId}
 						originSession={originSession}
 						pane={pane}
@@ -307,13 +395,16 @@ export function Terminal({
 					/>
 				)}
 				{find && (
-					<div className={s.find}>
+					<div className={`${s.find} ${tcss.find}`}>
 						<input
 							type="search"
 							ref={search}
 							value={query}
 							aria-label={t("search")}
+							aria-invalid={!!searched.error}
 							placeholder={t("search")}
+							spellCheck={false}
+							autoComplete="off"
 							onChange={(e) => {
 								setQuery(e.target.value);
 								setMatch(0);
@@ -327,9 +418,38 @@ export function Terminal({
 								}
 							}}
 						/>
-						<span>
-							{hits.length ? index + 1 : 0}/{hits.length}
-						</span>
+						<button
+							type="button"
+							className={tcss.mode}
+							aria-label={tt("findRegex")}
+							aria-pressed={regex}
+							title={tt("findRegexHint")}
+							onClick={() => {
+								setRegex(!regex);
+								setMatch(0);
+							}}
+						>
+							.*
+						</button>
+						<button
+							type="button"
+							className={tcss.mode}
+							aria-label={tt("findContext")}
+							aria-pressed={contextOpen}
+							title={tt("findContextHint")}
+							onClick={() => setContextOpen(!contextOpen)}
+						>
+							±
+						</button>
+						{searched.error ? (
+							<span className={tcss.invalid} role="alert" title={searched.error}>
+								{tt("findInvalid")}
+							</span>
+						) : (
+							<span>
+								{hits.length ? index + 1 : 0}/{hits.length}
+							</span>
+						)}
 						<IconButton label={t("previous")} disabled={!hits.length} onClick={() => step(-1)}>
 							<ArrowUpwardIcon />
 						</IconButton>
@@ -340,6 +460,16 @@ export function Terminal({
 							<CloseIcon />
 						</IconButton>
 					</div>
+				)}
+				{context.length > 0 && (
+					<section className={tcss.context} aria-label={tt("contextLines")}>
+						{context.map((row) => (
+							<div key={row.line} className={tcss.contextLine} data-match={row.match}>
+								<span className={tcss.lineNo}>{row.line + 1}</span>
+								<code>{row.text || " "}</code>
+							</div>
+						))}
+					</section>
 				)}
 				{history && (
 					<div className={s.historyBar}>
@@ -386,17 +516,18 @@ export function Terminal({
 						</button>
 					</div>
 				)}
-				<div className={s.viewport}>
+				<div className={s.viewport} data-viewport="">
 					<pre
 						ref={scroll}
 						data-stream={showLive}
+						data-find={term ? "true" : undefined}
 						onWheel={(e) => {
 							if (showLive && e.deltaY < 0 && e.currentTarget.scrollTop === 0 && !frozen) {
 								setHistory(true);
 							}
 						}}
 						title={monitor ? undefined : t("direct")}
-						className={s.output}
+						className={`${s.output} ${tcss.output}`}
 						data-output=""
 						data-wrap={wrap}
 						style={{ fontSize: size }}
@@ -439,6 +570,8 @@ export function Terminal({
 									setReferences(false);
 									setPaste(text);
 								}}
+								modifier={modifier}
+								onModifierUsed={() => setModifier(null)}
 							/>
 						</CommandScope>
 					)}
@@ -563,7 +696,22 @@ export function Terminal({
 				</div>
 				{!monitor && <p className={s.directHint}>{t("terminalDirectHint")}</p>}
 				{!monitor && showKeys && (
-					<div className={s.keys}>
+					<div className={`${s.keys} ${tcss.keys}`}>
+						{(["ctrl", "alt"] as const).map((mod) => (
+							<button
+								type="button"
+								disabled={disabled}
+								key={mod}
+								data-modifier={mod}
+								aria-pressed={modifier === mod}
+								aria-label={tt(mod === "ctrl" ? "modifierCtrl" : "modifierAlt")}
+								title={tt("modifierHint")}
+								onPointerDown={(e) => e.preventDefault()}
+								onClick={() => setModifier(modifier === mod ? null : mod)}
+							>
+								{mod === "ctrl" ? "Ctrl" : "Alt"}
+							</button>
+						))}
 						{KEY_BUTTONS.map(([name, label]) => (
 							<button
 								type="button"

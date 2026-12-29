@@ -7,8 +7,11 @@ import { useHerdrState } from "./alerts.ts";
 import { HerdrPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { belongs, runRoute } from "./navigation.ts";
-import { HerdrActivity } from "./settings.ts";
+import { failedRun, notifyWanted } from "./notify.ts";
+import { notifyMessages } from "./notify-messages.ts";
+import { HerdrActivity, HerdrNotify, readNotify } from "./settings.ts";
 import type { HerdrSnapshot, HerdrPane as Pane } from "./types.ts";
+import { useSessionNotices } from "./use-notify.ts";
 
 /** No output in the composer. An explicit click opens the exact run in this session's area. */
 export function sessionRuns(snapshot: HerdrSnapshot | undefined, session: string) {
@@ -23,58 +26,88 @@ export function sessionRuns(snapshot: HerdrSnapshot | undefined, session: string
 		.sort((a, b) => b.run.startedAt - a.run.startedAt);
 }
 
-export function failedRun(run: NonNullable<Pane["lastRun"]>) {
-	return run.state === "exited" || (run.state !== "interrupted" && run.exitCode !== null && run.exitCode !== 0);
-}
+export { failedRun };
+
+const isActive = (state: NonNullable<Pane["lastRun"]>["state"]) => state === "pending" || state === "running";
 
 export function CommandActivity({ where }: ComposerButtonProps) {
 	const side = useSessionSide();
 	const [enabled] = usePreference(HerdrActivity);
-	if (!where.session || !side || !enabled) return null;
+	if (!where.session || !side) return null;
 	return (
-		<SessionActivity key={where.session} session={where.session} open={(target) => side.open(HerdrPane, target)} />
+		<SessionActivity
+			enabled={enabled}
+			key={where.session}
+			session={where.session}
+			open={(target) => side.open(HerdrPane, target)}
+		/>
 	);
 }
-function SessionActivity({ session, open }: { session: string; open: (target: string) => void }) {
+function SessionActivity({
+	enabled,
+	session,
+	open,
+}: {
+	enabled: boolean;
+	session: string;
+	open: (target: string) => void;
+}) {
 	const { t } = useMessages(messages);
-	const { body } = useHerdrState(true);
+	const { t: n } = useMessages(notifyMessages);
+
+	const [storedNotify] = usePreference(HerdrNotify);
+	const notify = readNotify(storedNotify);
+	// Desktop and composer notices use the same snapshot and long-task threshold.
+	const { body } = useHerdrState(enabled || (notify.enabled && notify.desktop));
+	const jobs = sessionRuns(body?.snapshot, session);
+	useSessionNotices(jobs, notify, { done: t("activityDone"), failed: t("activityFailed") }, open);
 	const [since] = useState(() => Date.now());
 	const [dismissed, setDismissed] = useState<string[]>([]);
-	const notices = sessionRuns(body?.snapshot, session).flatMap(({ shell, run, target }) => {
-		const running = run.state === "running" || run.state === "pending";
+	if (!enabled) return null;
+	const notices = jobs.flatMap(({ shell, run, target }) => {
+		const active = isActive(run.state);
+		const unknown = run.state === "unknown";
+		const ready = run.state === "ready";
 		const interrupted = run.state === "interrupted";
 		const failed = failedRun(run);
-		// No backlog when the composer first opens. Quietly retire routine short successes.
-		if (
-			!running &&
-			(!run.finishedAt ||
-				run.finishedAt < since ||
-				(!failed && !interrupted && run.finishedAt - run.startedAt < 10_000))
-		)
-			return [];
-		const id = `${target}/${running ? "active" : "result"}`;
+		// finishedAt may be missing when a run ended without a stamp (ready/unknown); fall back to its start.
+		const ended = run.finishedAt ?? run.startedAt;
+		// No backlog when the composer first opens. Quietly retire routine short successes and old unknown leftovers.
+		if (!active && ended < since) return [];
+		if (!active && !failed && !interrupted && !ready && !unknown && !notifyWanted(run, notify)) return [];
+		const id = `${target}/${active ? "active" : "result"}`;
 		if (dismissed.includes(id)) return [];
 		const label = t(
-			running ? "activityRunning" : interrupted ? "activityStopped" : failed ? "activityFailed" : "activityDone",
+			active ? "activityRunning" : interrupted ? "activityStopped" : failed ? "activityFailed" : "activityDone",
 		);
+		const shown = unknown ? n("activityUnknown") : ready && !failed ? n("activityReady") : label;
+		const state = active
+			? "live"
+			: failed || interrupted
+				? "error"
+				: unknown
+					? "unknown"
+					: ready
+						? "ready"
+						: "success";
 		return [
 			{
 				shell,
 				id,
 				target,
 				failed: failed || interrupted,
-				running,
-				label: failed && run.exitCode !== null ? `${label} · ${run.exitCode}` : label,
+				state,
+				label: failed && run.exitCode !== null && !unknown ? `${shown} · ${run.exitCode}` : shown,
 			},
 		];
 	});
 	if (!notices.length) return null;
 	return (
 		<span className={s.activity} aria-live="polite">
-			{notices.slice(0, 3).map(({ shell, id, target, label, running, failed }) => {
+			{notices.slice(0, 3).map(({ shell, id, target, label, state }) => {
 				const dismiss = () => setDismissed((old) => [id, ...old.slice(0, 31)]);
 				return (
-					<span className={s.chip} key={id} data-state={running ? "live" : failed ? "error" : "success"}>
+					<span className={s.chip} key={id} data-state={state}>
 						<button
 							type="button"
 							title={`${shell} · ${label}`}

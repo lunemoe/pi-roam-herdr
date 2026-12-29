@@ -19,7 +19,7 @@ import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
 import { storedHerdr } from "./compat.ts";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { controlUntil, releaseControl, takeControl } from "./control.ts";
-import { errorText, herdr, herdrSnapshot } from "./herdr-cli.ts";
+import { errorText, herdr, herdrSnapshot, sharedSnapshot } from "./herdr-cli.ts";
 import { freshPane, TAB_ID } from "./identity.ts";
 import { manage, validManage } from "./manage.ts";
 import {
@@ -42,6 +42,7 @@ import {
 	CREATE_PATH,
 	FOCUS_PATH,
 	INPUT_PATH,
+	INTERRUPT_PATH,
 	MANAGE_PATH,
 	PANE_PATH,
 	RUNS_PATH,
@@ -49,9 +50,10 @@ import {
 } from "./paths.ts";
 import { herdrPlugin } from "./plugin.ts";
 import { ProjectLayouts } from "./project-settings.ts";
-import { latestRunSummary, recentRuns } from "./runner.ts";
-import { HerdrActivity, HerdrAppearance, HerdrPins } from "./settings.ts";
+import { interruptibleRun, latestRunSummary, recentRuns } from "./runner.ts";
+import { HerdrActivity, HerdrAppearance, HerdrNotify, HerdrPins } from "./settings.ts";
 import { isShellName } from "./shell.ts";
+import { withTerminalWriteLock } from "./shell-open-lock.ts";
 
 /** The Herdr tools' switches, a value per thing (`switchesValue`). */
 const HerdrSwitches = storedHerdr.thingValue(HerdrToolsKind, "switches", switchesValue(HERDR_SWITCHES));
@@ -149,7 +151,7 @@ function json(value: Record<string, unknown>): HttpResponse {
 
 export default defineFacet((host, self) => {
 	serveToolSwitches(host, HerdrToolsKind, HERDR_SWITCHES, HerdrSwitches);
-	self.contribute(Preferences, [HerdrAppearance, HerdrPins, HerdrActivity, ProjectLayouts]);
+	self.contribute(Preferences, [HerdrAppearance, HerdrPins, HerdrActivity, HerdrNotify, ProjectLayouts]);
 	contribute(host, herdrPlugin.id("routes"), (self) => {
 		self.contribute(Http, {
 			routes: {
@@ -158,8 +160,13 @@ export default defineFacet((host, self) => {
 					handler: async (_request, ctx) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
 						try {
-							const snapshot = await herdrSnapshot(10_000);
+							const snapshot = await sharedSnapshot(5000);
 							const local = !process.env.PI_HERDR_MACHINE?.trim();
+							const sizes = new Map(
+								snapshot.layouts?.flatMap(
+									(layout) => layout.panes?.map((p) => [p.pane_id, p.rect] as const) ?? [],
+								),
+							);
 							const panes = await Promise.all(
 								(snapshot.panes ?? []).map(async (pane) => {
 									const [until, run] = await Promise.all([
@@ -168,7 +175,13 @@ export default defineFacet((host, self) => {
 											? latestRunSummary(pane).catch(() => undefined)
 											: undefined,
 									]);
-									return { ...pane, controlUntil: until, lastRun: run };
+									return {
+										...pane,
+										supportsInterrupt: local && process.platform === "linux",
+										viewport: sizes.get(pane.pane_id),
+										controlUntil: until,
+										lastRun: run,
+									};
 								}),
 							);
 							return json({ ok: true, snapshot: { ...snapshot, panes }, local });
@@ -204,6 +217,40 @@ export default defineFacet((host, self) => {
 						});
 					},
 				},
+				// Resolve again under both locks. A delayed confirmation must never interrupt a later plugin job.
+				[`POST ${INTERRUPT_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const body = (await request.json(8192).catch(() => null)) as Record<string, unknown> | null;
+						const id = body?.pane,
+							terminal = body?.terminal,
+							runId = body?.runId;
+						if (
+							!validText(id, 128) ||
+							!PANE_ID.test(id) ||
+							!validText(terminal, 1024) ||
+							!validText(runId, 68) ||
+							!/^run-[a-zA-Z0-9]+$/.test(runId)
+						)
+							return { kind: "error", status: 400 };
+						try {
+							return await withPaneLock(id, () =>
+								withTerminalWriteLock(terminal, async () => {
+									const pane = freshPane(await herdrSnapshot(5000), id, terminal);
+									if (!pane || !(await interruptibleRun(pane, runId)))
+										return json({
+											ok: false,
+											error: "Cannot confirm this run is still active. Refresh and check the terminal.",
+										});
+									await herdr(["pane", "send-keys", id, "ctrl+c"], { timeoutMs: 5000 });
+									return json({ ok: true });
+								}),
+							);
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
 				/** Bind local command previews to the shell behind the displayed pane. */
 				[`GET ${RUNS_PATH}`]: {
 					handler: async (request, ctx) => {
@@ -213,7 +260,7 @@ export default defineFacet((host, self) => {
 						if (!PANE_ID.test(id) || !validText(terminal, 1024)) return { kind: "error", status: 400 };
 						if (process.env.PI_HERDR_MACHINE?.trim()) return json({ ok: true, runs: [] });
 						try {
-							const pane = freshPane(await herdrSnapshot(5000), id, terminal);
+							const pane = freshPane(await sharedSnapshot(5000), id, terminal);
 							const runs = pane ? await recentRuns(pane) : [];
 							if (request.query.get("summary") === "1") {
 								return json({
@@ -249,7 +296,7 @@ export default defineFacet((host, self) => {
 						const asked = Number(request.query.get("lines") ?? "120");
 						const lines = Number.isSafeInteger(asked) ? Math.min(1000, Math.max(10, asked)) : 120;
 						try {
-							if (terminal && !freshPane(await herdrSnapshot(5000), pane, terminal))
+							if (terminal && !freshPane(await sharedSnapshot(5000), pane, terminal))
 								return json({ ok: false, error: `stale pane: ${pane}` });
 							const args = ["pane", "read", pane, "--source", source];
 							if (source !== "visible") args.push("--lines", String(lines));
@@ -480,7 +527,7 @@ export default defineFacet((host, self) => {
 					});
 					const terminal = request.query.get("terminal");
 					if (terminal !== null) {
-						const snapshot = await herdrSnapshot(5000).catch(() => undefined);
+						const snapshot = await sharedSnapshot(5000).catch(() => undefined);
 						if (!snapshot || !freshPane(snapshot, pane, terminal)) {
 							closeSocket(socket, CLOSE_GONE, "stale pane");
 							return;

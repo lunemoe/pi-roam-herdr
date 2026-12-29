@@ -235,3 +235,29 @@
 	height: 14px;
 	flex: none;
 }
+.state[data-state="ready"] {
+	color: var(--accent);
+	background: var(--herdr-tint);
+}
+.state[data-state="unknown"] {
+	color: var(--amber);
+	background: var(--gold);
+}
+.history .interrupt {
+	display: flex;
+	gap: 4px;
+	align-items: center;
+	flex-wrap: wrap;
+}
+.history .interrupt button {
+	padding: 4px 8px;
+	min-height: 28px;
+}
+.history .interrupt button:last-child {
+	color: var(--danger);
+	background: color-mix(in srgb, var(--danger) 9%, transparent);
+}
+
+.history .run[data-match="true"] {
+	border-color: var(--accent);
+}

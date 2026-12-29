@@ -1,0 +1,105 @@
+/* Terminal-only additions: compact find modes, the context view, touch modifier keys and mobile layouts. */
+/* Soft keyboards on touch devices: keep the receiver at 16px so mobile browsers do not zoom on focus. */
+.terminal[data-keyboard="true"] {
+	max-height: var(--keyboard-height);
+}
+.terminal .receiver {
+	font-size: 16px;
+}
+.terminal[data-keyboard="true"] .receiver {
+	scroll-margin-bottom: 100%;
+}
+.terminal .mode {
+	flex: none;
+	height: 24px;
+	min-width: 26px;
+	padding: 0 5px;
+	border-radius: 6px;
+	font: 600 11px var(--mono);
+	color: var(--sub);
+}
+.terminal .mode[aria-pressed="true"] {
+	color: var(--accent);
+	background: var(--herdr-tint);
+}
+.invalid {
+	color: var(--danger);
+	font-size: 11px;
+	white-space: nowrap;
+}
+.context {
+	flex: none;
+	max-height: 34%;
+	overflow: auto;
+	overscroll-behavior: contain;
+	border-bottom: 1px solid var(--line);
+	background: var(--base);
+	padding: 4px 0;
+	font: 12px / 1.5 var(--mono);
+	color: var(--sub);
+}
+.contextLine {
+	display: flex;
+	gap: 8px;
+	padding: 0 12px;
+	white-space: pre;
+	user-select: text;
+}
+.contextLine[data-match="true"] {
+	background: light-dark(#ffda8c, #724616);
+	color: var(--ink);
+}
+.lineNo {
+	flex: none;
+	min-width: 3ch;
+	text-align: right;
+	color: var(--sub);
+	font-variant-numeric: tabular-nums;
+	user-select: none;
+}
+.contextLine code {
+	min-width: 0;
+	overflow: visible;
+	white-space: pre;
+	font: inherit;
+	color: inherit;
+}
+.terminal .keys button[data-modifier] {
+	font-weight: 600;
+}
+.terminal .keys button[data-modifier][aria-pressed="true"] {
+	color: var(--accent);
+	border-color: var(--accent);
+	background: var(--herdr-tint);
+}
+
+/* Touch: larger one-shot modifier and find mode targets. */
+@media (pointer: coarse) {
+	.terminal .mode {
+		min-width: 36px;
+		min-height: 34px;
+	}
+}
+
+/* Landscape phones: one scrollable key row, tighter bars and smaller output padding. */
+@media (orientation: landscape) and (max-height: 560px) {
+	.terminal .keys {
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		overflow-y: hidden;
+		padding-block: 3px;
+	}
+	.terminal .keys button {
+		min-height: 32px;
+		padding: 0 8px;
+	}
+	.terminal .find {
+		height: 38px;
+	}
+	.terminal .output {
+		padding-block: 6px;
+	}
+	.terminal .context {
+		max-height: 42%;
+	}
+}

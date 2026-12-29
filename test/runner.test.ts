@@ -1,15 +1,29 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { runCommand } from "../runner.ts";
+import { ensureShellDirectory, interruptibleRun, latestRunSummary, recentRuns, runCommand } from "../runner.ts";
+import type { HerdrPane } from "../types.ts";
 
-async function shell(t: TestContext, pty = false) {
-	const root = await mkdtemp(join(tmpdir(), "pi test's shell-"));
+/** A unique fake Herdr pane identity for local shell state (never a real pane). */
+function testPane(): HerdrPane {
+	const tag = randomBytes(6).toString("hex");
+	return {
+		pane_id: "w1:p1",
+		workspace_id: "w1",
+		tab_id: "w1:t1",
+		terminal_id: `pi-test-${tag}`,
+		tokens: { pi_roam_session: `pi-test-${tag}`, pi_roam_shell: "sh" },
+	};
+}
+
+/** Spawn a real bash wired to a shell-state root; returns a submit line writer and an interrupt (Ctrl+C) writer. */
+async function bashAt(t: TestContext, root: string, pty = false) {
 	const bash = pty
 		? spawn("script", ["-qefc", "bash --norc --noprofile -i", "/dev/null"], {
 				env: { ...process.env, TERM: "dumb", PS1: "ready> ", HISTFILE: "/dev/null" },
@@ -26,12 +40,19 @@ async function shell(t: TestContext, pty = false) {
 	if (pty) await once(bash.stdout, "data");
 	bash.stdout.resume();
 	bash.stderr.resume();
-	const run = (cmd: string | undefined, timeout = 2500) =>
-		runCommand(root, cmd, timeout, async (line) => {
-			assert.ok(!line.includes("\n"));
-			bash.stdin.write(`${line}\n`);
-		});
-	return { run, root, interrupt: () => bash.stdin.write("\x03") };
+	const submit = async (line: string) => {
+		assert.ok(!line.includes("\n"));
+		bash.stdin.write(`${line}\n`);
+	};
+	const run = (cmd: string | undefined, timeout = 2500) => runCommand(root, cmd, timeout, submit);
+	return { run, submit, root, interrupt: () => bash.stdin.write("\x03") };
+}
+
+async function shell(t: TestContext, options: { pty?: boolean; pane?: boolean } = {}) {
+	const pane = options.pane ? testPane() : undefined;
+	const root = pane ? await ensureShellDirectory(pane) : await mkdtemp(join(tmpdir(), "pi test's shell-"));
+	const bash = await bashAt(t, root, options.pty === true);
+	return { ...bash, pane };
 }
 
 it("keeps shell state and multiline syntax with real bash, quoted paths and a heredoc", async (t) => {
@@ -75,6 +96,38 @@ it("limits output and counts skipped characters", async (t) => {
 	assert.ok(result.output.endsWith("1"));
 });
 
+it("keeps the UTF-16 skipped count and whole surrogate pairs at the output limit", async (t) => {
+	const { run } = await shell(t);
+	const result = await run(`${JSON.stringify(process.execPath)} -e 'process.stdout.write("🧪".repeat(32000)+"!")'`);
+	assert.equal(result.exitCode, 0);
+	assert.equal(result.output.length, 63999);
+	assert.equal(result.output.isWellFormed(), true);
+	assert.equal(result.skipped, 2);
+	assert.ok(result.output.endsWith("🧪!"));
+});
+
+it("keeps the retained tail and skipped count across repeated collections of large output", async (t) => {
+	const { run } = await shell(t);
+	const first = await run("printf 'a%.0s' {1..50000}; sleep 0.7; printf 'b%.0s' {1..40000}", 200);
+	assert.equal(first.timedOut, true);
+	assert.equal(first.exitCode, null);
+	assert.equal(first.output.length, 50000);
+	assert.equal(first.skipped, 0);
+	// Collecting again before completion must neither lose nor duplicate output.
+	const second = await run(undefined, 150);
+	assert.equal(second.runId, first.runId);
+	assert.equal(second.timedOut, true);
+	assert.equal(second.output.length, 50000);
+	assert.equal(second.skipped, 0);
+	const done = await run(undefined, 2500);
+	assert.equal(done.runId, first.runId);
+	assert.equal(done.timedOut, false);
+	assert.equal(done.exitCode, 0);
+	assert.equal(done.output.length, 64000);
+	assert.equal(done.skipped, 26000);
+	assert.ok(done.output.endsWith("b"));
+});
+
 it("rejects concurrent writes and waits for actual completion after a timeout", async (t) => {
 	const { run } = await shell(t);
 	const first = run("echo start; sleep 0.6; X=ready", 160);
@@ -92,20 +145,77 @@ it("rejects concurrent writes and waits for actual completion after a timeout", 
 	assert.equal((await run("echo $X")).output, "ready\n");
 });
 
-it(
-	"recovers after Ctrl+C interrupts a real interactive bash in a PTY",
-	{ skip: process.platform !== "linux" },
-	async (t) => {
-		const { run, interrupt } = await shell(t, true);
-		const result = await run("echo before; sleep 8; echo after", 400);
-		assert.equal(result.output, "before\n");
-		assert.equal(result.timedOut, true);
-		await assert.rejects(run("echo too-early"), /busy/);
-		interrupt();
-		await delay(200);
-		assert.equal((await run("echo recovered")).output, "recovered\n");
-	},
-);
+it("reports a running job as running, a finished uncollected job as ready, then history completed", async (t) => {
+	const { run, pane } = await shell(t, { pane: true });
+	assert.ok(pane);
+	const partial = await run("echo done-waiting; sleep 0.45", 120);
+	assert.equal(partial.timedOut, true);
+	const live = await latestRunSummary(pane);
+	assert.equal(live?.id, partial.runId);
+	assert.equal(live?.state, "running");
+	assert.equal(live?.exitCode, null);
+	await delay(550);
+	const ready = await latestRunSummary(pane);
+	assert.equal(ready?.id, partial.runId);
+	assert.equal(ready?.state, "ready");
+	assert.equal(ready?.exitCode, 0);
+	assert.equal(typeof ready?.finishedAt, "number");
+	// The finished time stays stable while still pending.
+	await delay(80);
+	const again = await latestRunSummary(pane);
+	assert.equal(again?.finishedAt, ready?.finishedAt);
+	const runs = await recentRuns(pane);
+	assert.equal(runs[0]?.id, partial.runId);
+	assert.equal(runs[0]?.state, "ready");
+	assert.equal(runs[0]?.exitCode, 0);
+	const collected = await run(undefined);
+	assert.equal(collected.runId, partial.runId);
+	assert.equal(collected.exitCode, 0);
+	assert.equal(collected.timedOut, false);
+	assert.equal(collected.interrupted, false);
+	if (process.env.PI_HERDR_HISTORY !== "0") {
+		const archived = await latestRunSummary(pane);
+		assert.equal(archived?.id, partial.runId);
+		assert.equal(archived?.state, "completed");
+		assert.equal(archived?.exitCode, 0);
+	}
+	await assert.rejects(run(undefined), /No pending/);
+});
+
+it("reports unstarted, invalid and abandoned pending markers as unknown and recycles pre-start ones", async (t) => {
+	const pane = testPane();
+	const root = await ensureShellDirectory(pane);
+	// Admitted but never sourced: pending while within the grace period.
+	const waiting = join(root, "run-waiting");
+	await mkdir(waiting);
+	await writeFile(join(waiting, "command"), "echo never\n");
+	await writeFile(join(root, "pending"), "run-waiting");
+	assert.equal((await latestRunSummary(pane))?.state, "pending");
+	// An invalid shell pid is an uncertain state, never an active or ready job.
+	await writeFile(join(waiting, "started"), "not-a-pid\n");
+	const invalid = await latestRunSummary(pane);
+	assert.equal(invalid?.id, "run-waiting");
+	assert.equal(invalid?.state, "unknown");
+	assert.equal(invalid?.exitCode, null);
+	assert.equal((await recentRuns(pane))[0]?.state, "unknown");
+	assert.equal(await interruptibleRun(pane, "run-waiting"), false);
+	// A pre-start marker older than the grace period is unknown and can be safely discarded for a new command.
+	const old = join(root, "run-abandoned");
+	await mkdir(old);
+	await writeFile(join(old, "command"), "echo abandoned\n");
+	await writeFile(join(root, "pending"), "run-abandoned");
+	const past = new Date(Date.now() - 60_000);
+	await utimes(old, past, past);
+	const aged = await latestRunSummary(pane);
+	assert.equal(aged?.id, "run-abandoned");
+	assert.equal(aged?.state, "unknown");
+	assert.equal(await interruptibleRun(pane, "run-abandoned"), false);
+	// A fresh command is accepted and really runs in bash, recycling the abandoned marker.
+	const { run } = await bashAt(t, root);
+	const result = await run("echo fresh");
+	assert.equal(result.output, "fresh\n");
+	assert.equal(result.exitCode, 0);
+});
 
 it("ignores an abandoned pre-start pending marker after a reload", async (t) => {
 	const { run, root } = await shell(t);
@@ -119,6 +229,27 @@ it("ignores an abandoned pre-start pending marker after a reload", async (t) => 
 	assert.equal(result.output, "fresh\n");
 	assert.equal(result.exitCode, 0);
 });
+
+it("confirms interruptibility only for a started, still-running local run", async (t) => {
+	const { run, pane } = await shell(t, { pane: true });
+	assert.ok(pane);
+	// A started run whose shell is not at its prompt is interruptible for this id only.
+	const partial = await run("echo wait; sleep 0.5", 120);
+	assert.equal(partial.timedOut, true);
+	assert.equal(await interruptibleRun(pane, partial.runId), true);
+	assert.equal(await interruptibleRun(pane, "run-other"), false);
+	assert.equal(await interruptibleRun(pane, "../../etc"), false);
+	// Missing terminal identity or shell tokens can never be confirmed.
+	assert.equal(
+		await interruptibleRun({ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1" }, partial.runId),
+		false,
+	);
+	const collected = await run(undefined);
+	assert.equal(collected.runId, partial.runId);
+	assert.equal(collected.exitCode, 0);
+	assert.equal(await interruptibleRun(pane, partial.runId), false);
+});
+
 it("does not call a quick normal exit an interrupt", async (t) => {
 	const { run } = await shell(t);
 	const result = await run("(exit 3)", 2500);
@@ -126,14 +257,42 @@ it("does not call a quick normal exit an interrupt", async (t) => {
 	assert.equal(result.interrupted, false);
 	assert.equal(result.exited, false);
 });
-it("reports exited when the pane disappears without a status file", async (t) => {
+
+it(
+	"recovers after Ctrl+C interrupts a real interactive bash in a PTY and stops confirming interrupts",
+	{ skip: process.platform !== "linux" },
+	async (t) => {
+		const { run, pane, interrupt } = await shell(t, { pty: true, pane: true });
+		assert.ok(pane);
+		const result = await run("echo before; sleep 8; echo after", 400);
+		assert.equal(result.output, "before\n");
+		assert.equal(result.timedOut, true);
+		assert.equal(await interruptibleRun(pane, result.runId), true);
+		assert.equal(await interruptibleRun(pane, "run-other"), false);
+		await assert.rejects(run("echo too-early"), /busy/);
+		interrupt();
+		await delay(250);
+		// Back at the prompt: the interruption already happened, so Ctrl+C must not be sent again.
+		assert.equal(await interruptibleRun(pane, result.runId), false);
+		const stopped = await run(undefined);
+		assert.equal(stopped.runId, result.runId);
+		assert.equal(stopped.exitCode, null);
+		assert.equal(stopped.timedOut, false);
+		assert.equal(stopped.interrupted, true);
+		assert.equal((await run("echo recovered")).output, "recovered\n");
+	},
+);
+
+it("ends promptly without pretending success when the pane disappears without a status file", async (t) => {
 	const root = await mkdtemp(join(tmpdir(), "pi test exited-"));
 	t.after(() => rm(root, { recursive: true, force: true }));
 	const dir = join(root, "run-dead");
 	await mkdir(dir);
+	await writeFile(join(dir, "command"), "sleep 30\n");
 	await writeFile(join(dir, "started"), `${String(process.pid)}\n`);
 	await writeFile(join(dir, "output"), "bye\n");
 	await writeFile(join(root, "pending"), "run-dead");
+	const started = performance.now();
 	const result = await runCommand(
 		root,
 		undefined,
@@ -141,8 +300,38 @@ it("reports exited when the pane disappears without a status file", async (t) =>
 		async () => {},
 		async () => false,
 	);
-	assert.equal(result.exited, true);
+	// A lost shell must not wait out the full timeout or report an exit code it never saw.
+	assert.ok(performance.now() - started < 1800);
+	assert.equal(result.exitCode, null);
 	assert.equal(result.timedOut, false);
-	assert.equal(result.interrupted, false);
 	assert.equal(result.output, "bye\n");
+	if (process.env.PI_HERDR_HISTORY !== "0") {
+		const [record] = JSON.parse(await readFile(join(root, "history.json"), "utf8"));
+		assert.equal(record.id, "run-dead");
+		assert.ok(record.state === "unknown" || record.state === "exited");
+	}
+	await assert.rejects(
+		runCommand(
+			root,
+			undefined,
+			1000,
+			async () => {},
+			async () => false,
+		),
+		/No pending/,
+	);
+});
+
+it("counts appended Unicode prefixes across multiple waits without cutting multibyte tails", async (t) => {
+	const { run } = await shell(t);
+	const command = `${JSON.stringify(process.execPath)} -e 'process.stdout.write("界🧪".repeat(180000));setTimeout(()=>process.stdout.write("π🧪".repeat(60000)+"end"),1200)'`;
+	const partial = await run(command, 500);
+	assert.ok(partial.timedOut);
+	assert.equal(partial.skipped + partial.output.length, 540000);
+	const again = await run(undefined, 150);
+	assert.deepEqual(again, partial);
+	const done = await run(undefined);
+	assert.equal(done.exitCode, 0);
+	assert.equal(done.skipped + done.output.length, 720003);
+	assert.ok(done.output.endsWith("π🧪end") && done.output.isWellFormed() && !done.output.includes("�"));
 });

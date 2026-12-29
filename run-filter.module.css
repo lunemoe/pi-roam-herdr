@@ -1,4 +1,4 @@
-/* Optional search and failed-only filter under the command history summary line. */
+/* Optional search, regular expression, match stepping/context and failed-only filter in the command history. */
 .controls {
 	display: flex;
 	flex-wrap: wrap;
@@ -14,7 +14,10 @@
 .controls .toggle,
 .controls .failed,
 .controls .cancel,
-.controls .clear {
+.controls .clear,
+.controls .regex,
+.controls .step,
+.controls .contextToggle {
 	flex: none;
 	padding: 3px 6px;
 	border-radius: 6px;
@@ -22,6 +25,28 @@
 	font-weight: 550;
 	color: var(--sub);
 	white-space: nowrap;
+}
+.controls .regex {
+	font-family: var(--mono);
+}
+.controls .regex[aria-pressed="true"],
+.controls .contextToggle[aria-pressed="true"] {
+	color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+.controls .step {
+	display: inline-flex;
+	align-items: center;
+	padding: 3px 4px;
+}
+.controls .step:disabled {
+	opacity: 0.4;
+}
+.controls .position {
+	flex: none;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	color: var(--ink);
 }
 .controls .failed {
 	gap: 3px;
@@ -65,6 +90,9 @@
 .controls .search input:focus-visible {
 	outline: none;
 }
+.controls .search input[aria-invalid="true"] {
+	color: var(--danger);
+}
 .controls .search input::placeholder {
 	color: var(--sub);
 	opacity: 0.8;
@@ -78,8 +106,54 @@
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
+.controls .error {
+	flex: 1 1 100%;
+	min-width: 0;
+	color: var(--danger);
+	overflow-wrap: anywhere;
+}
 .controls .clear {
 	color: var(--accent);
+}
+.controls .context {
+	flex: 1 1 100%;
+	min-width: 0;
+	display: grid;
+	gap: 3px;
+	padding: 5px 7px;
+	border: 1px solid var(--line);
+	border-radius: 7px;
+	background: var(--paper);
+	color: var(--ink);
+}
+.controls .contextCommand {
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font: 11.5px / 1.4 var(--mono);
+	color: var(--sub);
+}
+.controls .context pre {
+	margin: 0;
+	max-height: 120px;
+	overflow: auto;
+	overscroll-behavior: contain;
+	font: 11.5px / 1.45 var(--mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+	scrollbar-color: var(--line) transparent;
+}
+.controls .context pre span[data-match="true"] {
+	display: inline;
+	border-radius: 3px;
+	background: color-mix(in srgb, var(--accent) 18%, transparent);
+	color: var(--ink);
+	font-weight: 600;
+}
+.controls .context .note {
+	display: block;
 }
 @container (width < 285px) {
 	.controls {
@@ -91,7 +165,8 @@
 	}
 	.controls .toggle,
 	.controls .failed,
-	.controls .clear {
+	.controls .clear,
+	.controls .contextToggle {
 		padding-inline: 4px;
 	}
 }
