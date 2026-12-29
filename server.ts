@@ -10,7 +10,6 @@ import {
 	type PiRoamPrincipal,
 	type Principal,
 } from "@earendil-works/pi-roam/v1";
-import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
 import { callerKey, Http, type HttpResponse, OwnerAccess } from "@earendil-works/pi-roam/v1/server";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
@@ -18,7 +17,7 @@ import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
 import { HerdrHandled } from "./attention-settings.ts";
 import { storedHerdr } from "./compat.ts";
-import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
+import { HERDR_SWITCHES, HerdrSwitchesOptions, HerdrToolsKind } from "./contract.ts";
 import { controlUntil, releaseControl, takeControl, withCheckedPane } from "./control.ts";
 import { coreState, stopCore } from "./core-state.ts";
 
@@ -69,8 +68,8 @@ import { isShellName } from "./shell.ts";
 import { withTerminalWriteLock } from "./shell-open-lock.ts";
 import { tuiEvents } from "./tui-events.ts";
 
-/** The Herdr tools' switches, a value per thing (`switchesValue`). */
-const HerdrSwitches = storedHerdr.thingValue(HerdrToolsKind, "switches", switchesValue(HERDR_SWITCHES));
+/** The Herdr tools' switches, a value per thing; version 2 migrates stored switch lists (see `HerdrSwitchesOptions`). */
+const HerdrSwitches = storedHerdr.thingValue(HerdrToolsKind, "switches", HerdrSwitchesOptions);
 
 const validText = (value: unknown, max: number): value is string =>
 	typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0");
