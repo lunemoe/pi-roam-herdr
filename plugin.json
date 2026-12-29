@@ -3,5 +3,5 @@
 	"name": "pi-roam-herdr",
 	"version": "0.8.0",
 	"title": "Herdr",
-	"description": "Pi Roam terminal plugin for Herdr. Share persistent shells with coding agents, monitor builds across sessions and take manual control."
+	"description": "Integrate Herdr terminals into Pi Roam with native session panels, agent tools, tool cards, file links and background tasks."
 }

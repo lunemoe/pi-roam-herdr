@@ -1,12 +1,14 @@
 # Herdr
 
-**A Pi Roam terminal plugin for coding agents.** Open a live [Herdr](https://herdr.dev) terminal beside your [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam) conversation. Start a build, work on something else and pick up the result in the same shell.
+**`pi-roam-herdr` brings [Herdr](https://herdr.dev) terminals into [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam) through its native plugin APIs.** Click an agent’s tool card to open the exact command in Herdr, follow a failing line into Pi Files, then bring the relevant logs back to the conversation.
 
 [简体中文](https://github.com/lunemoe/pi-roam-herdr/blob/main/README.zh-CN.md) · [User guide](https://github.com/lunemoe/pi-roam-herdr/blob/main/docs/guide.md) · [Releases](https://github.com/lunemoe/pi-roam-herdr/releases) · [npm](https://www.npmjs.com/package/pi-roam-herdr)
 
-- **Keep builds running.** Named shells preserve the working directory and environment across commands. A tool timeout leaves the job running. You can ask Pi to wake up when it finishes.
-- **Take the keyboard.** Watch two panes side by side, pause agent input for 15 minutes and type directly into the same terminal.
-- **Debug together.** Find a failed job across Pi sessions. Review its command, exit code and logs before adding them to a chat draft.
+## How Herdr fits into Pi Roam
+
+- **Sessions and projects.** Open Herdr from the composer or command palette. Its panel lives beside the conversation. New shells default to the agent’s working directory and keep their state across commands.
+- **Agent tools and permissions.** Pi Roam exposes 12 individually switchable Herdr tools. Take manual control to pause agent input while a command keeps running.
+- **Background tasks.** See job status below the composer and inspect jobs across sessions. With `wake: true`, Pi Durable can wake the originating agent when a timed-out command finishes.
 
 ## Install
 
@@ -17,15 +19,11 @@ pi-roam plugin install npm:pi-roam-herdr
 pi-roam apply
 ```
 
-Agent wake-ups and cross-session jobs require v0.8.0 or later. [Install from source](https://github.com/lunemoe/pi-roam-herdr/blob/main/docs/guide.md#install-from-source) if npm still lists an earlier version.
+[Install from source](https://github.com/lunemoe/pi-roam-herdr/blob/main/docs/guide.md#install-from-source) · [Review terminal permissions](https://github.com/lunemoe/pi-roam-herdr/blob/main/SECURITY.md)
 
-## Try a persistent shell
+## Diagnose a failed build in chat
 
-Choose **Open Herdr** in Pi Roam. Send this request to your agent.
-
-> Open a Herdr shell named `build` in this project. Run `pwd` there, then reuse `build` for `git status --short`.
-
-Select **build** and expand the command history to see both results. Only a signed-in Pi owner can use the panel. Give [terminal access](https://github.com/lunemoe/pi-roam-herdr/blob/main/SECURITY.md) to trusted agents only.
+Open the failed command’s tool card. Choose **Ask Pi to diagnose** to review the command, working directory, exit code and logs. Edit the report and add it to the main conversation or a subagent’s draft. You decide when to send it.
 
 ![Herdr terminal in Pi Roam showing build results and a test runner waiting for input](https://raw.githubusercontent.com/lunemoe/pi-roam-herdr/main/docs/pi-roam-herdr-terminal.png)
 

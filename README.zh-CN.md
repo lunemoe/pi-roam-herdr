@@ -1,12 +1,14 @@
-# Herdr for Pi Roam · 终端插件
+# Herdr for Pi Roam
 
-**和编程 Agent 共用一个终端。** 在 [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam) 对话旁打开 [Herdr](https://herdr.dev)，让 Agent 跑构建，你可以随时接手。切换任务再回来，原来的 Shell 和执行结果都还在。
+**`pi-roam-herdr` 通过 [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam) 的原生插件接口，把 [Herdr](https://herdr.dev) 终端接入会话、项目和 Agent 工作流。** 从对话里的工具卡片打开出错的命令，点击日志中的文件和行号跳到 Pi Files，再把相关日志带回原来的对话。
 
 [English](README.md) · [使用指南](docs/guide.md) · [版本下载](https://github.com/lunemoe/pi-roam-herdr/releases) · [npm](https://www.npmjs.com/package/pi-roam-herdr)
 
-- **长任务不用重跑。** 命名 Shell 保留工作目录和环境变量。工具等待超时后，构建继续运行，还可以设置完成时唤醒原会话的 Agent。
-- **随时接管键盘。** 分屏看日志和测试进度。需要手动操作时，可暂停 Agent 通过插件输入 15 分钟，正在运行的进程不受影响。
-- **失败后一起排查。** 跨会话找到失败任务，检查命令、目录、退出码和相关日志，确认后再放进对话草稿。
+## Herdr 如何融入 Pi Roam
+
+- **会话与项目。** 从输入框或命令面板打开 Herdr，终端就在对话侧栏。新建 Shell 默认使用 Agent 的工作目录，后续命令可以沿用同一个 Shell 的环境。
+- **工具与权限。** 在 Pi Roam 的「Herdr 工具」中逐项开关 12 个 Agent 工具。需要亲自操作时，人工接管可以暂停 Agent 输入，正在运行的任务继续执行。
+- **后台任务。** 在输入框下方跟踪进度，在任务总览中跨会话查看结果。设置 `wake: true` 后，如果工具等待超时，Pi Durable 可以在命令结束时唤醒发起任务的 Agent。
 
 ## 安装
 
@@ -17,15 +19,11 @@ pi-roam plugin install npm:pi-roam-herdr
 pi-roam apply
 ```
 
-自动唤醒和跨会话任务总览需要 v0.8.0 或更高版本。如果 npm 上还是旧版，可以[从源码安装](docs/guide.md#install-from-source)。
+[从源码安装](docs/guide.md#install-from-source) · [终端访问权限](SECURITY.md)
 
-## 试试持久化 Shell
+## 构建失败后，如何让 Agent 接着排查？
 
-在 Pi Roam 里选择 **打开 Herdr**，然后把下面这句话发给 Agent。
-
-> 在当前项目里打开一个名为 `build` 的 Herdr Shell。先运行 `pwd`，再复用 `build` 运行 `git status --short`。
-
-选中 **build**，展开命令记录，就能看到两次执行结果。网页面板仅限已登录的 Pi 所有者使用。请只向可信的 Agent 开放[终端权限](SECURITY.md)。
+点击失败命令的工具卡片，选择 **请 Pi 排查**。Herdr 会整理命令、工作目录、退出码和相关日志。你可以编辑这份报告，再把它放进主对话或子 Agent 的草稿，确认后自行发送。
 
 ![Pi Roam 中的 Herdr 终端，左侧列出构建、接口服务和测试窗格，右侧显示命令输出](docs/pi-roam-herdr-terminal.png)
 
