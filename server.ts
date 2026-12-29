@@ -185,7 +185,12 @@ export default defineFacet((host, self) => {
 				[`POST ${INPUT_PATH}`]: {
 					handler: async (request, ctx) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
-						const body = await request.json(420_000);
+						let body: unknown;
+						try {
+							body = await request.json(420_000);
+						} catch {
+							return { kind: "error", status: 400 };
+						}
 						const terminal = (body as { terminal?: unknown } | null)?.terminal;
 						if (
 							!validInput(body) ||

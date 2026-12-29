@@ -478,6 +478,12 @@ it("shows waiting agents on the Pi composer button without opening the panel", a
 		assert.match(button.getAttribute("title") ?? "", /Needs input 1/);
 		assert.equal(button.getAttribute("aria-label"), "Open Herdr");
 	}, WAIT);
+	const opener = document.querySelector<HTMLElement>('[data-herdr-attention="1"]')!;
+	opener.click();
+	await waitFor(
+		() => assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), HerdrPane.part),
+		WAIT,
+	);
 	await removePane("w1:p3");
 	await waitFor(() => assert.equal(document.querySelector("[data-herdr-attention]"), null), { timeout: 7000 });
 });

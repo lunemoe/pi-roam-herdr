@@ -1,3 +1,18 @@
+## [0.5.2]
+
+### Added
+
+- Show live agent names (`name` or `display_agent`) in `tree` text and structured rows, and in the Herdr pane's quick-switch labels.
+- Give `peek`, `prompt`, `wait` and `focus` a `subject` so tool cards still link to the target pane after a script settles, including from nested calls.
+
+### Fixed
+
+- Resolve agent names only against live agent names (with a unique pane-label fallback); an ambiguous name now fails before calling Herdr instead of picking the first pane. `peek`, `prompt`, `wait` and `focus` always call the pane-ID route after resolution.
+- Validate that a `focus({ workspace })` target exists in the fresh snapshot before focusing.
+- Keep the composer attention poll retrying after a delayed sign-in instead of stopping permanently.
+- Keep clipboard-copy failure as a dismissible notice rather than pausing terminal input, and handle invalid/null `POST input` bodies with HTTP 400 instead of a server error.
+- Clear the terminal's `keys` hint wording and keep the status-row actions labelled for assistive technology.
+
 ## [0.5.1]
 
 ### Fixed

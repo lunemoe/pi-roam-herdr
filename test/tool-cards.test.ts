@@ -10,6 +10,7 @@ import { CALL_LINES, callLine, herdrDetails, usedHerdr } from "../call-line.ts";
 import {
 	CAPTURE_TOOL,
 	CLOSE_TOOL,
+	FOCUS_TOOL,
 	LIST_TOOL,
 	OPEN_TOOL,
 	PEEK_TOOL,
@@ -17,6 +18,7 @@ import {
 	READ_TOOL,
 	RUN_TOOL,
 	SEND_TOOL,
+	WAIT_TOOL,
 } from "../tool-names.ts";
 import { herdrTools } from "../tools.ts";
 
@@ -55,6 +57,13 @@ it("wires subject and details for the linked shell tools", () => {
 		const tool = tools.find((each) => each.name === name);
 		assert.ok(tool, `missing ${name}`);
 		assert.equal(tool.subject, undefined);
+	}
+	for (const name of [PEEK_TOOL, PROMPT_TOOL, WAIT_TOOL, FOCUS_TOOL]) {
+		const tool = tools.find((each) => each.name === name);
+		assert.ok(tool, `missing ${name}`);
+		assert.equal(typeof tool.subject, "function");
+		const details = { terminal: "term_03", pane: "w1:p3", agent: "reviewer" };
+		assert.deepEqual(tool.subject?.({}, { structuredOutput: {}, details }), details);
 	}
 });
 
@@ -207,6 +216,73 @@ it("resolves an agent name through the snapshot before peek and prompt, keeping 
 			.map((line) => JSON.parse(line));
 		assert.deepEqual(calls.at(-1), ["agent", "prompt", "w2:p3", "check tests"]);
 		assert.deepEqual(calls.at(-2), ["api", "snapshot"]);
+	} finally {
+		if (previous.bin === undefined) delete process.env.PI_HERDR_BIN;
+		else process.env.PI_HERDR_BIN = previous.bin;
+		if (previous.state === undefined) delete process.env.FAKE_HERDR_STATE;
+		else process.env.FAKE_HERDR_STATE = previous.state;
+		if (previous.log === undefined) delete process.env.FAKE_HERDR_LOG;
+		else process.env.FAKE_HERDR_LOG = previous.log;
+		rmSync(folder, { recursive: true, force: true });
+	}
+});
+
+it("does not pick an arbitrary agent when a name matches more than one pane", async () => {
+	const folder = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "zero-herdr-ambiguous-"));
+	const fake = join(folder, "fake.mjs");
+	const log = join(folder, "calls.log");
+	const previous = {
+		bin: process.env.PI_HERDR_BIN,
+		state: process.env.FAKE_HERDR_STATE,
+		log: process.env.FAKE_HERDR_LOG,
+	};
+	writeFileSync(
+		fake,
+		[
+			"#!/usr/bin/env node",
+			"import { appendFileSync, readFileSync } from 'node:fs';",
+			"const args = process.argv.slice(2);",
+			"appendFileSync(process.env.FAKE_HERDR_LOG, JSON.stringify(args) + '\\n');",
+			"if (args[0] === 'api' && args[1] === 'snapshot') {",
+			"  process.stdout.write(JSON.stringify({ id: 't', result: { snapshot: JSON.parse(readFileSync(process.env.FAKE_HERDR_STATE, 'utf8')) } }));",
+			"} else process.exit(1);",
+		].join("\n"),
+	);
+	chmodSync(fake, 0o755);
+	const pane = (id: string) => ({
+		pane_id: id,
+		terminal_id: `term_${id}`,
+		workspace_id: "w1",
+		tab_id: "w1:t1",
+		agent: "pi",
+		display_agent: "reviewer",
+		agent_status: "idle",
+	});
+	writeFileSync(
+		join(folder, "state.json"),
+		JSON.stringify({
+			panes: [pane("w1:p1"), pane("w1:p2")],
+			agents: [
+				{ pane_id: "w1:p1", agent: "pi", name: "reviewer", agent_status: "idle" },
+				{ pane_id: "w1:p2", agent: "pi", name: "reviewer", agent_status: "idle" },
+			],
+		}),
+	);
+	writeFileSync(log, "");
+	try {
+		process.env.PI_HERDR_BIN = fake;
+		process.env.FAKE_HERDR_STATE = join(folder, "state.json");
+		process.env.FAKE_HERDR_LOG = log;
+		const peek = herdrTools("session:test", async () => undefined).find((tool) => tool.name === PEEK_TOOL)!;
+		await assert.rejects(
+			peek.execute({ target: "reviewer" }, {} as never, {} as never),
+			/no unique live agent named reviewer/,
+		);
+		const calls = readFileSync(log, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		assert.deepEqual(calls, [["api", "snapshot"]]);
 	} finally {
 		if (previous.bin === undefined) delete process.env.PI_HERDR_BIN;
 		else process.env.PI_HERDR_BIN = previous.bin;

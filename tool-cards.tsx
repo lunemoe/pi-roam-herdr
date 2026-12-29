@@ -50,7 +50,7 @@ function ShellLink({ call }: { call: LinkedCall }) {
 /** A target in Herdr: opens the pane through its stable terminal id, never by a guessed name. */
 function TargetLink({ call }: { call: LinkedCall }) {
 	const side = useSessionSide();
-	const target = usedHerdrTarget(call.details);
+	const target = usedHerdrTarget(call.details) ?? usedHerdrTarget(call.subject);
 	if (!side || !target) return null;
 	return (
 		<button

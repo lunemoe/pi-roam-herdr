@@ -47,9 +47,12 @@ export type HerdrPane = {
 /** A Herdr agent, as the snapshot gives it. */
 export type HerdrAgent = {
 	readonly pane_id: string;
+	readonly terminal_id?: string;
 	readonly workspace_id?: string;
 	readonly tab_id?: string;
 	readonly agent?: string;
+	readonly display_agent?: string;
+	readonly name?: string;
 	readonly agent_status?: string;
 	readonly focused?: boolean;
 	readonly cwd?: string;

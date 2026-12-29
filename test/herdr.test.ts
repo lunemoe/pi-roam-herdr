@@ -11,7 +11,16 @@ import {
 	TOKEN_SESSION,
 	TOKEN_SHELL,
 } from "../herdr-cli.ts";
-import { deltaSince, isShellName, nextShellName, shellRow, stripAnsi, treeRows, truncateTail } from "../shell.ts";
+import {
+	deltaSince,
+	isShellName,
+	nextShellName,
+	shellRow,
+	stripAnsi,
+	treeRows,
+	treeText,
+	truncateTail,
+} from "../shell.ts";
 
 it("parses a Herdr CLI envelope: its result, its error, or plain text", () => {
 	assert.deepEqual(parseHerdrAnswer('{"id":"cli:x","result":{"type":"x","n":1}}'), { type: "x", n: 1 });
@@ -107,4 +116,24 @@ it("makes compact tree rows from a snapshot", () => {
 	);
 	assert.equal((rows.panes as { piShell: string }[])[0].piShell, "s");
 	assert.equal((rows.agents as unknown[]).length, 0);
+});
+
+it("includes live agent names in tree text and rows", () => {
+	const snapshot = {
+		version: "0.9.5",
+		panes: [
+			{
+				pane_id: "wA:p1",
+				workspace_id: "wA",
+				tab_id: "wA:t1",
+				display_agent: "pi",
+				agent: "pi",
+				agent_status: "idle",
+			},
+		],
+		agents: [{ pane_id: "wA:p1", agent: "pi", name: "reviewer", agent_status: "idle" }],
+	};
+	const rows = treeRows(snapshot);
+	assert.equal((rows.agents as { name: string }[])[0].name, "reviewer");
+	assert.match(treeText(snapshot), /name="reviewer"/);
 });

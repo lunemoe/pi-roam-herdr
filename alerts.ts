@@ -5,6 +5,7 @@ import { STATE_PATH } from "./paths.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 export type HerdrPresence = { readonly ready: boolean; readonly blocked: readonly HerdrPane[] };
+/** Stable identity for a blocked pane: terminal ID when present, so focus changes never retarget typing. */
 const EMPTY: HerdrPresence = { ready: false, blocked: [] };
 let current: HerdrPresence = EMPTY;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -27,7 +28,11 @@ async function read() {
 		return;
 	}
 	const token = sessionStorage.getItem(PAGE_SIGN_IN_STORAGE);
-	if (!token) return;
+	if (!token) {
+		// Sign-in can arrive after the composer mounts; keep a slow retry rather than stopping forever.
+		if (listeners.size && !document.hidden) timer = setTimeout(read, 3000);
+		return;
+	}
 	running = true;
 	controller = new AbortController();
 	try {

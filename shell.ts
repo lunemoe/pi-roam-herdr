@@ -96,6 +96,10 @@ export function truncateTail(text: string, max: number): { readonly text: string
 	return { text: text.slice(text.length - max), skipped: text.length - max };
 }
 
+function paneOf(snapshot: HerdrSnapshot, paneId: string): HerdrPane | undefined {
+	return (snapshot.panes ?? []).find((pane) => pane.pane_id === paneId);
+}
+
 /** The Herdr session as a short text tree, for a tool's answer. */
 export function treeText(snapshot: HerdrSnapshot): string {
 	const workspaces = snapshot.workspaces ?? [];
@@ -114,7 +118,9 @@ export function treeText(snapshot: HerdrSnapshot): string {
 			lines.push(`  tab ${tab.tab_id} ${JSON.stringify(tab.label ?? "")}`);
 			for (const pane of panes.filter((p) => p.tab_id === tab.tab_id)) {
 				const shell = pane.tokens?.[TOKEN_SHELL];
-				const who = !pane.agent ? "" : ` agent=${pane.agent} status=${pane.agent_status ?? "?"}`;
+				const who = !pane.agent
+					? ""
+					: ` agent=${pane.agent}${pane.display_agent ? ` name=${JSON.stringify(pane.display_agent)}` : ""} status=${pane.agent_status ?? "?"}`;
 				const own = shell === undefined ? "" : ` pi-shell=${shell}`;
 				lines.push(
 					`    pane ${pane.pane_id} ${JSON.stringify(pane.title ?? pane.terminal_title_stripped ?? "")} cwd=${pane.foreground_cwd ?? pane.cwd ?? "?"}${who}${own}${pane.focused === true ? " (focused)" : ""}`,
@@ -123,8 +129,9 @@ export function treeText(snapshot: HerdrSnapshot): string {
 		}
 	}
 	for (const agent of agents) {
+		const name = agent.name ?? agent.display_agent ?? paneOf(snapshot, agent.pane_id)?.display_agent ?? "";
 		lines.push(
-			`agent ${agent.pane_id} kind=${agent.agent ?? "?"} status=${agent.agent_status ?? "?"}${agent.focused === true ? " (focused)" : ""} ${JSON.stringify(agent.terminal_title ?? "")}`,
+			`agent ${agent.pane_id} kind=${agent.agent ?? "?"}${name ? ` name=${JSON.stringify(name)}` : ""} status=${agent.agent_status ?? "?"}${agent.focused === true ? " (focused)" : ""} ${JSON.stringify(agent.terminal_title ?? "")}`,
 		);
 	}
 	return lines.join("\n");
@@ -163,6 +170,7 @@ export function treeRows(snapshot: HerdrSnapshot): JsonObject {
 	const agents = (snapshot.agents ?? []).map((a: HerdrAgent) => ({
 		pane: a.pane_id,
 		agent: a.agent ?? "",
+		name: a.name ?? a.display_agent ?? paneOf(snapshot, a.pane_id)?.display_agent ?? "",
 		status: a.agent_status ?? "",
 		focused: a.focused === true,
 		title: a.terminal_title ?? "",

@@ -260,6 +260,7 @@ it("uses pane run for a line with Enter, and sends other text before ordered key
 it("rejects malformed input, invalid pane or key, and text over 65536 UTF-8 bytes", async () => {
 	const bad: { path: string; init: RequestInit }[] = [
 		{ path: INPUT_PATH, init: { method: "POST", body: "{" } },
+		{ path: INPUT_PATH, init: { method: "POST", body: "null" } },
 		{ path: INPUT_PATH, init: { method: "POST", body: JSON.stringify({ pane: "bad pane", text: "x" }) } },
 		{
 			path: INPUT_PATH,

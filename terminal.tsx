@@ -146,6 +146,7 @@ export function Terminal({
 	const hit = hits[index];
 	const [showKeys, setShowKeys] = useState(() => matchMedia("(pointer: coarse)").matches);
 	const [failure, setFailure] = useState("");
+	const [notice, setNotice] = useState("");
 	const [capturing, setCapturing] = useState(false);
 	const [queue] = useState(() =>
 		inputQueue(
@@ -303,6 +304,14 @@ export function Terminal({
 						</IconButton>
 					</div>
 				)}
+				{notice && (
+					<output className={s.alert}>
+						<span>{notice}</span>
+						<button type="button" onClick={() => setNotice("")}>
+							{t("close")}
+						</button>
+					</output>
+				)}
 				{(error || failure) && (
 					<div className={s.alert} role="alert">
 						<span>
@@ -447,8 +456,9 @@ export function Terminal({
 						onClick={async () => {
 							try {
 								await navigator.clipboard.writeText(screen.plain);
+								setNotice("");
 							} catch {
-								setFailure(t("copyFailed"));
+								setNotice(t("copyFailed"));
 							}
 						}}
 					>
