@@ -3,6 +3,7 @@
 import type { JsonObject } from "@earendil-works/pi-roam/v1";
 import type { HerdrAgent, HerdrPane, HerdrSnapshot, HerdrTab, HerdrWorkspace } from "./herdr-cli.ts";
 import { TOKEN_SESSION, TOKEN_SHELL } from "./herdr-cli.ts";
+import type { RunInfo } from "./types.ts";
 
 /** A shell name as this plugin takes it: lowercase letters, digits, `_` and `-`, starting with a letter, at most 32. */
 export const SHELL_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -44,10 +45,25 @@ export type ShellRow = {
 	readonly agent?: string;
 	readonly status?: string;
 	readonly session: string;
+	readonly lastRun?: ShellRunSummary;
 };
 
+/** The last run's state as a shell row answers it: no command or output, only what tells how it ended. */
+export type ShellRunSummary = Pick<RunInfo, "id" | "state" | "startedAt" | "finishedAt" | "exitCode">;
+
+/** A run's status metadata without its command or output. */
+export function runSummary(run: ShellRunSummary): ShellRunSummary {
+	return {
+		id: run.id,
+		state: run.state,
+		startedAt: run.startedAt,
+		...(run.finishedAt === undefined ? {} : { finishedAt: run.finishedAt }),
+		exitCode: run.exitCode,
+	};
+}
+
 /** One of this plugin's shell panes as a row a tool answers. */
-export function shellRow(pane: HerdrPane): ShellRow {
+export function shellRow(pane: HerdrPane, lastRun?: ShellRunSummary): ShellRow {
 	return {
 		shell: pane.tokens?.[TOKEN_SHELL] ?? "",
 		pane: pane.pane_id,
@@ -59,6 +75,7 @@ export function shellRow(pane: HerdrPane): ShellRow {
 		...(!pane.agent ? {} : { agent: pane.agent }),
 		...(!pane.agent_status ? {} : { status: pane.agent_status }),
 		session: pane.tokens?.[TOKEN_SESSION] ?? "",
+		...(lastRun ? { lastRun: runSummary(lastRun) } : {}),
 	};
 }
 

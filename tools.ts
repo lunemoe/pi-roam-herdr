@@ -26,17 +26,26 @@ import {
 	str,
 	unsafe,
 } from "@earendil-works/pi-roam/v1";
-import type { Location } from "@earendil-works/pi-roam/v1/harness";
+import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harness";
 import type { ConversationId, ToolOutcome } from "@earendil-works/pi-roam/v1/worker";
 import type { CodeModeTool, HarnessTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { herdrDetails, herdrTarget, usedHerdr, usedHerdrTarget } from "./call-line.ts";
 import { HerdrToolsKind } from "./contract.ts";
+import { assertAgentWrite, controlUntil, releaseControl } from "./control.ts";
 import { errorText, herdr, herdrSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
+import { freshPane } from "./identity.ts";
 import { openShell } from "./open-shell.ts";
 import { PANE_ID, sendPaneInput, serialByKey, validAgent, WORKSPACE_ID } from "./pane-input.ts";
-import { runCommand, shellDirectory, shellStateDirectory } from "./runner.ts";
-import { checkedShellName, deltaSince, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
+import {
+	ensureShellDirectory,
+	latestRunSummary,
+	recentRuns,
+	runCommand,
+	shellDirectory,
+	shellStateDirectory,
+} from "./runner.ts";
+import { checkedShellName, deltaSince, runSummary, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 /** Where a conversation works now (OpenHarness.location); none when it works nowhere. */
@@ -66,6 +75,16 @@ function herdrSubject(_args: object, outcome: ToolOutcome | undefined): JsonObje
 /** The error a tool's call throws, its message prefixed with the plugin's name once. */
 function fail(message: string): never {
 	throw new Error(message.startsWith("herdr:") ? message : `herdr: ${message}`);
+}
+
+/** Refuse an agent write to `pane` without a stable terminal id or while a person has taken it over. */
+async function agentWrite(pane: HerdrPane, action: string): Promise<void> {
+	try {
+		await assertAgentWrite(pane, action);
+	} catch (error) {
+		if (error instanceof Error && !error.message.startsWith("herdr:")) fail(error.message);
+		throw error;
+	}
 }
 
 const readSerial = serialByKey();
@@ -220,13 +239,23 @@ function runTool(session: string): HarnessTool {
 		subject: herdrSubject,
 		description:
 			"Run a command line in one of this session's persistent shells (bash, zsh or sh syntax) and answer " +
-			"{ shell, exitCode, timedOut, interrupted, output, skipped }. The command runs in the shell itself, so cd, export and " +
+			"{ shell, runId, exitCode, timedOut, interrupted, exited, output, skipped }. runId names this run (as list's " +
+			"lastRun does); the command runs in the shell itself, so cd, export and " +
 			"variables persist for later calls, and its stdout and stderr are captured to a file, not the screen: the " +
 			"answer is the real output (ANSI stripped, at most its last 64K characters; skipped counts those left " +
-			"out). exitCode is the command's own ($?), null on timeout or interruption. Local shells only. For REPLs, editors, ssh or anything that needs " +
-			"the terminal, use send instead. Refused while another program is in front of the shell.",
+			"out). exitCode is the command's own ($?), null on timeout or missing status. Local shells only. For REPLs, editors, ssh or anything that needs " +
+			"the terminal, use send instead. Refused while another program is in front of the shell. " +
+			"For a read-only check, supply preview with a run ID from list({recent:true}) instead of command or timeout. " +
+			"This answers {shell,runId,state,command,cwd?,startedAt,finishedAt?,exitCode,output,skipped} with the latest 12,000 bytes of output. " +
+			"It never starts, waits for, or collects a job.",
 		parameters: obj({
 			shell: described(str({ min: 1, max: 32 }), "The shell's name (from open or list)."),
+			preview: opt(
+				described(
+					str({ max: 68, pattern: "^run-[a-zA-Z0-9]+$" }),
+					"Read only the retained preview for this run ID. Omit command and timeout.",
+				),
+			),
 			command: opt(
 				described(
 					str({ min: 1, max: 32 * 1024 }),
@@ -238,12 +267,40 @@ function runTool(session: string): HarnessTool {
 			),
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
-		execute: async ({ shell, command, timeout }) => {
+		execute: async ({ shell, command, timeout, preview }, api) => {
 			const { pane } = await resolveShell(session, shell);
 			const terminal = pane.terminal_id;
 			if (process.env.PI_HERDR_MACHINE?.trim())
 				fail("run requires local shared files. Use send and capture on a remote machine.");
+			if (preview !== undefined) {
+				if (command !== undefined || timeout !== undefined)
+					fail("preview cannot be combined with command or timeout");
+				const run = (await recentRuns(pane)).find((item) => item.id === preview);
+				if (!run) fail(`no retained preview for ${preview} in shell "${shell}"`);
+				const { id, state, exitCode, startedAt, finishedAt, cwd, command: script, output, skipped } = run;
+				const value = {
+					shell,
+					runId: id,
+					state,
+					command: script,
+					startedAt,
+					...(cwd ? { cwd } : {}),
+					...(finishedAt === undefined ? {} : { finishedAt }),
+					exitCode,
+					output,
+					skipped,
+				};
+				const details = herdrDetails(pane, shell);
+				return answer(value, JSON.stringify(value), {
+					...details,
+					runId: id,
+					state: state === "completed" && exitCode !== 0 ? "failed" : state,
+					...(exitCode !== null ? { exitCode } : {}),
+				});
+			}
 			if (command !== undefined) {
+				// Refuse before runner writes a pending marker; waiting for an existing run (no command) stays allowed.
+				await agentWrite(pane, "run");
 				const fg = await foregroundOf(pane.pane_id);
 				if (fg.busy)
 					fail(
@@ -254,23 +311,27 @@ function runTool(session: string): HarnessTool {
 				await shellDirectory(pane),
 				command,
 				(timeout ?? 60) * 1000,
+				// A takeover that lands after `pending` was written surfaces here as ControlError; runner.ts releases it.
 				(line) => sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }, terminal),
 				async () =>
-					(await herdrSnapshot(5000).catch(() => ({ panes: [pane] }))).panes?.some(
-						(p) => p.pane_id === pane.pane_id,
+					(await herdrSnapshot(5000).catch(() => ({ panes: [pane] }))).panes?.some((p) =>
+						terminal ? p.terminal_id === terminal : p.pane_id === pane.pane_id,
 					) === true,
+				conversationKey(api.conversationId),
 			);
 			const head = result.exited
 				? "The shell exited before reporting an exit code"
 				: result.timedOut
 					? "Timed out. Omit command to collect the result"
 					: result.interrupted
-						? "Interrupted without an exit code"
+						? result.exitCode === null
+							? "Interrupted without an exit code"
+							: `Interrupted (exit code ${result.exitCode})`
 						: `Exit code ${result.exitCode}`;
 			return answer(
 				{ shell, ...result },
-				`${head} in shell "${shell}".\n${result.output}`,
-				herdrDetails(pane, shell),
+				`${head} in shell "${shell}" (${result.runId}).\n${result.output}`,
+				herdrDetails(pane, shell, result),
 			);
 		},
 	});
@@ -303,6 +364,7 @@ function sendTool(session: string): HarnessTool {
 			if ((text === undefined || text === "") && (keys === undefined || keys.length === 0))
 				fail("give `text` or `keys` to send");
 			const { pane } = await resolveShell(session, shell);
+			await agentWrite(pane, "send");
 			await sendPaneInput({ pane: pane.pane_id, text, keys }, pane.terminal_id);
 			await new Promise((done) => setTimeout(done, waitMs ?? 300));
 			const screen = stripAnsi(
@@ -343,7 +405,8 @@ function readTool(session: string): HarnessTool {
 						String(lines ?? 200),
 					])) as string,
 				);
-				const file = join(shellStateDirectory(pane), "cursor");
+				// Only create and verify the private folder: never run the pending cleanup shellDirectory does.
+				const file = join(await ensureShellDirectory(pane), "cursor");
 				let prev = "";
 				try {
 					prev = await readFile(file, "utf8");
@@ -399,23 +462,44 @@ function listTool(session: string): HarnessTool {
 		name: TOOL("list"),
 		description:
 			"List this session's persistent shells (the Herdr panes it opened): { shells } with each shell's name, " +
-			"pane, workspace, tab, folder, title and whether it is focused.",
-		parameters: obj({}),
+			"pane, workspace, tab, folder, title and whether it is focused, plus lastRun (id, state, startedAt, " +
+			"finishedAt, exitCode; no command or output) for each local shell with a run. During manual control, " +
+			"controlUntil gives the expiry in Unix milliseconds (null if unknown). Read or collect only while held. " +
+			"With recent:true, each row includes recentRuns summaries for run({shell, preview:id}).",
+		parameters: obj({
+			recent: opt(described(bool(), "Include up to eight recent run IDs, times and statuses per local shell.")),
+		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
 		replay: "safe",
-		execute: async () => {
+		execute: async ({ recent }) => {
 			const snapshot = await herdrSnapshot();
-			const shells = shellsOf(snapshot, session).map(shellRow);
+			const shells = await Promise.all(
+				shellsOf(snapshot, session).map(async (pane) => {
+					const [runs, until] = await Promise.all([
+						recent
+							? recentRuns(pane).catch(() => [])
+							: latestRunSummary(pane)
+									.then((last) => (last ? [last] : []))
+									.catch(() => []),
+						controlUntil(pane).catch(() => null),
+					]);
+					return {
+						...shellRow(pane, runs[0]),
+						...(recent ? { recentRuns: runs.map(runSummary) } : {}),
+						...(until !== 0 ? { controlUntil: until } : {}),
+					};
+				}),
+			);
 			const text =
 				shells.length === 0
 					? "This session has no persistent shells; open one with open."
 					: shells
 							.map(
 								(s) =>
-									`${s.shell}  pane=${s.pane}  cwd=${s.cwd}  title=${JSON.stringify(s.title)}${s.focused ? " (focused)" : ""}`,
+									`${s.shell}  pane=${s.pane}  cwd=${s.cwd}  title=${JSON.stringify(s.title)}${s.focused ? " (focused)" : ""}${s.controlUntil === undefined ? "" : ` controlUntil=${s.controlUntil}`}`,
 							)
 							.join("\n");
-			return answer({ shells }, text);
+			return answer({ shells }, recent ? JSON.stringify({ shells }) : text);
 		},
 	});
 }
@@ -432,7 +516,11 @@ function closeTool(session: string): HarnessTool {
 		structuredOutputSchema: ANSWER_SCHEMA,
 		execute: async ({ shell }) => {
 			const { pane } = await resolveShell(session, shell);
+			if (!freshPane(await herdrSnapshot(5000), pane.pane_id, pane.terminal_id ?? ""))
+				fail(`stale pane: ${pane.pane_id}`);
+			await agentWrite(pane, "close");
 			await herdr(["pane", "close", pane.pane_id]);
+			await releaseControl(pane).catch(() => {});
 			await rm(shellStateDirectory(pane), { recursive: true, force: true });
 			return answer({ closed: shell, pane: pane.pane_id }, `Closed shell "${shell}" (Herdr pane ${pane.pane_id}).`);
 		},
@@ -512,6 +600,7 @@ function promptTool(): HarnessTool {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
 			const waiting = wait === true || until !== undefined;
 			const pane = uniqueAgent(await herdrSnapshot(), target);
+			await agentWrite(pane, "prompt");
 			const args = ["agent", "prompt", pane.pane_id, text];
 			if (waiting) args.push("--wait");
 			if (until !== undefined) args.push("--until", until);

@@ -3,12 +3,23 @@ import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 // A terminal ID survives a move to another workspace. Only current pane IDs go to Herdr.
 export const paneKey = (pane: HerdrPane) => pane.terminal_id || pane.pane_id;
+// Keep plain terminal routes valid for existing cards. The optional second segment selects a single job.
+const terminalKey = /^[a-zA-Z0-9_:-]{1,128}$/;
+const jobKey = /^run-[a-zA-Z0-9]{1,64}$/;
+export function runRoute(terminal: string, runId: string) {
+	return jobKey.test(runId) ? `${terminal}/${runId}` : terminal;
+}
+export function parseRunRoute(value?: string) {
+	const [terminal, runId] = value?.split("/") ?? [];
+	return { terminal, runId };
+}
 export const paneRoute: RouteShape<string | undefined> = {
-	parse: ([key, ...extra]) =>
-		extra.length || (key !== undefined && !/^[a-zA-Z0-9_:-]{1,128}$/.test(key))
-			? undefined
-			: { value: key, inner: [] },
-	format: (key) => (key ? [key] : []),
+	parse: ([key, runId, ...extra]) => {
+		if (extra.length || (key !== undefined && !terminalKey.test(key)) || (runId !== undefined && !jobKey.test(runId)))
+			return undefined;
+		return { value: key && runId ? runRoute(key, runId) : key, inner: [] };
+	},
+	format: (value) => (value ? value.split("/") : []),
 };
 export const paneName = (pane: HerdrPane) =>
 	pane.label ||

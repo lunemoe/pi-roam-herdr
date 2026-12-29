@@ -17,6 +17,7 @@ import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
+import { controlUntil, releaseControl, takeControl } from "./control.ts";
 import { errorText, herdr, herdrSnapshot } from "./herdr-cli.ts";
 import { freshPane, TAB_ID } from "./identity.ts";
 import { manage, validManage } from "./manage.ts";
@@ -36,15 +37,19 @@ import { withPaneLock } from "./pane-lock.ts";
 import {
 	ATTACH_PATH,
 	attachPath,
+	CONTROL_PATH,
 	CREATE_PATH,
 	FOCUS_PATH,
 	INPUT_PATH,
 	MANAGE_PATH,
 	PANE_PATH,
+	RUNS_PATH,
 	STATE_PATH,
 } from "./paths.ts";
 import { herdrPlugin } from "./plugin.ts";
-import { HerdrAppearance, HerdrPins } from "./settings.ts";
+import { ProjectLayouts } from "./project-settings.ts";
+import { latestRunSummary, recentRuns } from "./runner.ts";
+import { HerdrActivity, HerdrAppearance, HerdrPins } from "./settings.ts";
 import { isShellName } from "./shell.ts";
 
 /** The Herdr tools' switches, a value per thing (`switchesValue`). */
@@ -124,15 +129,17 @@ async function owner(ctx: Ctx<Principal>) {
 	return (await ownerAccess(ctx))?.owner.value === true;
 }
 
-type Attach = { pane: string; cols: number; rows: number };
+type Attach = { pane: string; terminal?: string; cols: number; rows: number };
 
 /** The body of `POST attach`: `{ pane, cols, rows }` with a pane id and positive dimensions within the bounds. */
 function validAttach(body: unknown): Attach | undefined {
 	if (body === null || typeof body !== "object") return undefined;
 	const b = body as Record<string, unknown>;
 	if (typeof b.pane !== "string" || !PANE_ID.test(b.pane)) return undefined;
+	const terminal = b.terminal;
+	if (terminal !== undefined && !validText(terminal, 1024)) return undefined;
 	const size = parseSize(b.cols, b.rows);
-	return size === undefined ? undefined : { pane: b.pane, ...size };
+	return size === undefined ? undefined : { pane: b.pane, terminal, ...size };
 }
 
 function json(value: Record<string, unknown>): HttpResponse {
@@ -141,7 +148,7 @@ function json(value: Record<string, unknown>): HttpResponse {
 
 export default defineFacet((host, self) => {
 	serveToolSwitches(host, HerdrToolsKind, HERDR_SWITCHES, HerdrSwitches);
-	self.contribute(Preferences, [HerdrAppearance, HerdrPins]);
+	self.contribute(Preferences, [HerdrAppearance, HerdrPins, HerdrActivity, ProjectLayouts]);
 	contribute(host, herdrPlugin.id("routes"), (self) => {
 		self.contribute(Http, {
 			routes: {
@@ -150,11 +157,79 @@ export default defineFacet((host, self) => {
 					handler: async (_request, ctx) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
 						try {
-							return json({
-								ok: true,
-								snapshot: await herdrSnapshot(10_000),
-								local: !process.env.PI_HERDR_MACHINE?.trim(),
-							});
+							const snapshot = await herdrSnapshot(10_000);
+							const local = !process.env.PI_HERDR_MACHINE?.trim();
+							const panes = await Promise.all(
+								(snapshot.panes ?? []).map(async (pane) => {
+									const [until, run] = await Promise.all([
+										pane.terminal_id ? controlUntil(pane).catch(() => null) : undefined,
+										local && pane.tokens?.pi_roam_shell
+											? latestRunSummary(pane).catch(() => undefined)
+											: undefined,
+									]);
+									return { ...pane, controlUntil: until, lastRun: run };
+								}),
+							);
+							return json({ ok: true, snapshot: { ...snapshot, panes }, local });
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
+				[`POST ${CONTROL_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+						const id = body?.pane,
+							terminal = body?.terminal,
+							action = body?.action;
+						if (
+							typeof id !== "string" ||
+							!PANE_ID.test(id) ||
+							!validText(terminal, 1024) ||
+							(action !== "take" && action !== "release")
+						)
+							return { kind: "error", status: 400 };
+						return withPaneLock(id, async () => {
+							try {
+								const pane = freshPane(await herdrSnapshot(5000), id, terminal);
+								if (!pane) return json({ ok: false, error: `stale pane: ${id}` });
+								if (action === "take") return json({ ok: true, until: await takeControl(pane) });
+								await releaseControl(pane);
+								return json({ ok: true, until: 0 });
+							} catch (error) {
+								return json({ ok: false, error: errorText(error) });
+							}
+						});
+					},
+				},
+				/** Bind local command previews to the shell behind the displayed pane. */
+				[`GET ${RUNS_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const id = request.query.get("pane") ?? "";
+						const terminal = request.query.get("terminal");
+						if (!PANE_ID.test(id) || !validText(terminal, 1024)) return { kind: "error", status: 400 };
+						if (process.env.PI_HERDR_MACHINE?.trim()) return json({ ok: true, runs: [] });
+						try {
+							const pane = freshPane(await herdrSnapshot(5000), id, terminal);
+							const runs = pane ? await recentRuns(pane) : [];
+							if (request.query.get("summary") === "1") {
+								return json({
+									ok: true,
+									summary: true,
+									runs: runs.map((run, index) => ({
+										id: run.id,
+										state: run.state,
+										startedAt: run.startedAt,
+										finishedAt: run.finishedAt,
+										exitCode: run.exitCode,
+										command: index === 0 ? run.command.split("\n", 1)[0].slice(0, 256) : "",
+										output: "",
+									})),
+								});
+							}
+							return json({ ok: true, runs });
 						} catch (error) {
 							return json({ ok: false, error: errorText(error) });
 						}
@@ -166,11 +241,15 @@ export default defineFacet((host, self) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
 						const pane = request.query.get("pane") ?? "";
 						if (!PANE_ID.test(pane)) return { kind: "error", status: 400 };
+						const terminal = request.query.get("terminal");
+						if (terminal !== null && !validText(terminal, 1024)) return { kind: "error", status: 400 };
 						const source = request.query.get("source") === "visible" ? "visible" : "recent";
 						const ansi = request.query.get("format") === "ansi";
 						const asked = Number(request.query.get("lines") ?? "120");
 						const lines = Number.isSafeInteger(asked) ? Math.min(1000, Math.max(10, asked)) : 120;
 						try {
+							if (terminal && !freshPane(await herdrSnapshot(5000), pane, terminal))
+								return json({ ok: false, error: `stale pane: ${pane}` });
 							const args = ["pane", "read", pane, "--source", source];
 							if (source !== "visible") args.push("--lines", String(lines));
 							if (ansi) args.push("--format", "ansi");
@@ -274,7 +353,7 @@ export default defineFacet((host, self) => {
 							const issued = await signIns.urlToken({ signIn, path: attachPath(attach.pane) }, ctx);
 							return json({
 								ok: true,
-								url: `${issued.url}&cols=${attach.cols}&rows=${attach.rows}`,
+								url: `${issued.url}&cols=${attach.cols}&rows=${attach.rows}${attach.terminal ? `&terminal=${encodeURIComponent(attach.terminal)}` : ""}`,
 							});
 						} catch (error) {
 							return json({ ok: false, error: errorText(error) });
@@ -398,7 +477,15 @@ export default defineFacet((host, self) => {
 						void list.stop();
 						mine.release();
 					});
-					observeFrames(socket, pane, size.cols, size.rows);
+					const terminal = request.query.get("terminal");
+					if (terminal !== null) {
+						const snapshot = await herdrSnapshot(5000).catch(() => undefined);
+						if (!snapshot || !freshPane(snapshot, pane, terminal)) {
+							closeSocket(socket, CLOSE_GONE, "stale pane");
+							return;
+						}
+					}
+					if (socket.readyState === SOCKET_OPEN) observeFrames(socket, pane, size.cols, size.rows);
 				},
 			},
 		});

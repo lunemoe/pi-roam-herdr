@@ -1,0 +1,237 @@
+/* The command history bar at the top of a shell terminal: one compact summary line, an expanded bounded list. */
+.bar,
+.summary,
+.head {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.history {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	max-height: max(30px, 58%);
+	overflow: hidden;
+	container-type: inline-size;
+	min-width: 0;
+	border-bottom: 1px solid var(--line);
+	background: var(--base);
+	color: var(--sub);
+	font-size: 11.5px;
+	line-height: 1.4;
+}
+.bar {
+	flex: none;
+	padding: 2px 4px 2px 0;
+}
+.history .summary {
+	flex: 1 1 auto;
+	min-width: 0;
+	justify-content: flex-start;
+	gap: 6px;
+	padding: 4px 8px;
+	border-radius: 6px;
+	color: var(--sub);
+	font-size: 11.5px;
+	text-align: left;
+}
+.summary svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+	color: var(--accent);
+}
+.summary .count {
+	flex: none;
+	font-weight: 600;
+	color: var(--ink);
+}
+.summary .command {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font: 11.5px / 1.4 var(--mono);
+	color: var(--ink);
+}
+.summary .state {
+	flex: none;
+	padding: 0 5px;
+	border-radius: 5px;
+	background: var(--soft);
+	font-weight: 550;
+}
+.summary .time,
+.summary .exit {
+	flex: none;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+.summary .exit {
+	font-family: var(--mono);
+	color: var(--ink);
+}
+.summary .chevron {
+	color: var(--sub);
+}
+.history .quote {
+	flex: none;
+	padding: 3px 7px;
+	border-radius: 6px;
+	font-size: 11.5px;
+	font-weight: 550;
+	color: var(--accent);
+	white-space: nowrap;
+}
+.list {
+	max-height: 280px;
+	overflow: auto;
+	overscroll-behavior: contain;
+	padding: 0 8px 6px 10px;
+	display: grid;
+	gap: 6px;
+	scrollbar-color: var(--line) transparent;
+}
+.run {
+	display: grid;
+	gap: 3px;
+	padding: 6px 8px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--canvas);
+	min-width: 0;
+}
+.head {
+	flex-wrap: wrap;
+	row-gap: 2px;
+}
+.head .command {
+	flex: 1 1 100%;
+	min-width: 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font: 11.5px / 1.45 var(--mono);
+	color: var(--ink);
+}
+.head .state {
+	flex: none;
+	padding: 0 5px;
+	border-radius: 5px;
+	font-weight: 550;
+}
+.state[data-state="running"],
+.state[data-state="pending"] {
+	color: var(--blue);
+	background: var(--blue-tint);
+}
+.state[data-state="completed"] {
+	color: var(--green);
+	background: var(--green-tint);
+}
+.state[data-state="interrupted"],
+.state[data-state="exited"] {
+	color: var(--amber);
+	background: var(--gold);
+}
+.exit[data-ok="true"] {
+	color: var(--green);
+}
+.exit[data-ok="false"] {
+	color: var(--danger);
+}
+.head .time,
+.head .duration,
+.head .exit {
+	flex: none;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+.head .exit {
+	font-family: var(--mono);
+}
+.history .head .quote {
+	margin-left: auto;
+	padding: 2px 6px;
+	font-size: 11px;
+}
+.output {
+	margin: 0;
+	padding: 5px 7px;
+	max-height: 120px;
+	overflow: auto;
+	overscroll-behavior: contain;
+	border-radius: 6px;
+	background: var(--paper);
+	color: var(--ink);
+	font: 11.5px / 1.45 var(--mono);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	user-select: text;
+	scrollbar-color: var(--line) transparent;
+}
+.note {
+	margin: 0;
+	color: var(--sub);
+	font-size: 11px;
+}
+.skipped {
+	margin: 0;
+	color: var(--amber);
+	font-size: 11px;
+}
+@container (width < 450px) {
+	.summary .time {
+		display: none;
+	}
+}
+@container (width < 285px) {
+	.summary .count:has(+ .command),
+	.summary .exit {
+		display: none;
+	}
+}
+.history .run[data-linked="true"] {
+	border-color: var(--accent);
+}
+.history .run[data-failed="true"] .state,
+.summary:has(.exit[data-ok="false"]) .state[data-state="completed"] {
+	color: var(--danger);
+	background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.files,
+.missing {
+	display: flex;
+	gap: 5px;
+	flex-wrap: wrap;
+	align-items: center;
+}
+.missing {
+	font-size: 12px;
+	justify-content: space-between;
+	background: var(--gold);
+	color: var(--amber);
+	padding: 5px 10px;
+}
+.history .files button,
+.missing button {
+	font-size: 12px;
+	color: var(--accent);
+	padding: 4px 5px;
+	max-width: 100%;
+	overflow-wrap: anywhere;
+}
+.history .source {
+	font-size: 11.5px;
+	max-width: 100%;
+	padding: 4px;
+	color: var(--sub);
+	overflow-wrap: anywhere;
+}
+.history .source svg,
+.history .quote svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+}

@@ -1,3 +1,37 @@
+## [Unreleased]
+
+### Added
+
+- Start a shell in the current project folder, open an existing shell by name, and jump between session jobs or watch one in a read-only monitor.
+- Search local command history by command, retained output, directory or exact exit code. Filter failures separately.
+- Inspect recent job summaries with `list({ recent: true })` and read a command preview using `run({ shell, preview: runId })` without collecting a pending result.
+- Collect quotes from multiple panes in one editable review and select a main conversation or subagent draft.
+- Reconnect both live streams, swap panes, return to the previous pane or open a failed job from the command palette.
+- Open the exact command from a tool step or a session activity notice. Jump back to its originating conversation, open file references, or review a failure report for the selected conversation draft.
+- Take manual control of a terminal for 15 minutes, renew it, or hand it back while existing jobs continue.
+- Group panes by local project folder and restore saved primary and monitor combinations from personal preferences.
+- Share a visibility-aware status request across the composer and Herdr views.
+- Monitor a second live pane from Pi, swap the active input target, and filter agents by type with status counts in the switcher.
+- Inspect recent local `run` calls above the terminal, including live output and exit status. Review and edit a quote before inserting it into the selected conversation draft.
+- Return a stable `runId` across timeout and collection. Show a separate `lastRun` summary in `list` without exposing commands or output.
+- Keep eight recent command previews per shell in private temporary storage, with up to 12,000 bytes of output each. Set `PI_HERDR_HISTORY=0` to disable retention of completed previews.
+
+### Changed
+
+- Refresh expanded history periodically only while a job is active. Shared status polling caches bounded metadata and skips reading active output.
+- Pause live observers on hidden pages and back off on failure. Keep the previous view read-only during transient snapshot errors.
+- Use **Quote in session** for terminal output and command history. Both actions preview the text before adding it to the selected conversation draft.
+
+### Fixed
+
+- Coordinate same-session shell creation across the page server and workers to prevent duplicate names.
+- Verify stable terminal identity before reading a screen or attaching a live observer when the terminal ID is known.
+- Close stale switchers on tool-card navigation and keep session job buttons accessible in narrow layouts.
+- Time out stalled status and screen reads after 20 seconds so polling can retry. Cancel obsolete live connection requests when switching panes or reconnecting.
+- Initialize a private cursor directory on the first `read` even when a shell has only used `send`.
+- Track a running shell by its stable terminal identity across pane moves. Preserve exit code 130 and mark the run interrupted.
+- Clean up local run data when a named shell is closed from the panel.
+
 ## [0.6.0]
 
 ### Added

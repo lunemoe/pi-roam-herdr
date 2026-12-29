@@ -12,6 +12,7 @@ import { useCallback, useEffect, useLayoutEffect, useSyncExternalStore } from "r
 import { useHerdrPresence } from "./alerts.ts";
 import { HerdrPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { parseRunRoute } from "./navigation.ts";
 import s from "./panel.module.css";
 import { herdrPlugin } from "./plugin.ts";
 
@@ -34,10 +35,24 @@ export function HerdrMark() {
 	);
 }
 export const paneCommands = Object.fromEntries(
-	(["switchCmd", "attentionCmd", "newCmd", "findCmd", "quoteCmd"] as const).map((key) => [
-		key,
-		{ id: herdrPlugin.id(key.toLowerCase()), title: messages.message(key), icon: HerdrMark },
-	]),
+	(
+		[
+			"switchCmd",
+			"attentionCmd",
+			"newCmd",
+			"shellCmd",
+			"findCmd",
+			"quoteCmd",
+			"takeCmd",
+			"releaseCmd",
+			"monitorCmd",
+			"recentCmd",
+			"failedCmd",
+			"reconnectCmd",
+			"swapCmd",
+			"previousCmd",
+		] as const
+	).map((key) => [key, { id: herdrPlugin.id(key.toLowerCase()), title: messages.message(key), icon: HerdrMark }]),
 ) as Record<string, Command>;
 
 // Scope actions to this page's Pi area, session and conversation. No output is saved in this registry.
@@ -83,7 +98,7 @@ export function ComposerHerdr(props: ComposerButtonProps) {
 			type="button"
 			className={s.chatLaunch}
 			title={title}
-			aria-label={t("openHerdr")}
+			aria-label={title}
 			data-herdr-attention={blocked || undefined}
 			data-herdr-own-attention={presence.ownBlocked.length || undefined}
 			onClick={() => {
@@ -136,7 +151,7 @@ export function useTabLabel(session: SessionId, id: string | undefined, name: st
 }
 export function HerdrTabName({ session, value, onName }: SideTabNameProps<string | undefined>) {
 	const side = useSessionSide();
-	const key = JSON.stringify([side?.area, session, value]);
+	const key = JSON.stringify([side?.area, session, parseRunRoute(value).terminal]);
 	const name = useSyncExternalStore(subscribe, () => labels.get(key));
 	useEffect(() => {
 		onName(name ? `Herdr · ${name.slice(0, 36)}` : undefined);

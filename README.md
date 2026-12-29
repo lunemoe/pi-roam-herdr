@@ -4,13 +4,13 @@
 
 **Interactive Herdr panes and persistent, named shells for Pi Roam.**
 
-View and drive Herdr terminals beside the conversation, hand reviewed output to Pi as a draft, and give agents shells they can reuse by name. Herdr keeps ownership of processes, terminal sizes, and workspace layout.
+View and drive Herdr terminals beside the conversation, quote reviewed output in a conversation draft, and give agents shells they can reuse by name. Herdr keeps ownership of processes, terminal sizes, and workspace layout.
 
 在 Pi Roam 中直接查看和控制 Herdr 终端，并为当前会话的 Agent 提供持久、可命名的 Shell。网页操作仅限 Pi 所有者。
 
 <img src="docs/desktop.png" alt="Herdr panel beside a Pi Roam conversation">
 
-<img src="docs/right.png" width="364" alt="Herdr panel in a narrow dark sidebar"> <img src="docs/quote.png" width="364" alt="Review terminal output before adding it to the Pi conversation draft">
+<img src="docs/right.png" width="364" alt="Herdr panel in a narrow dark sidebar"> <img src="docs/quote.png" width="364" alt="Review terminal output before adding it to the current session draft">
 
 ## Install
 
@@ -35,19 +35,30 @@ After updating a checkout, run `npm ci --ignore-scripts && pi-roam apply`. The p
 | --- | --- |
 | `PI_HERDR_BIN` | Explicit CLI path. Falls back to `HERDR_BIN_PATH`, common install locations, then `PATH`. |
 | `PI_HERDR_SESSION` | Named local Herdr session; uses the default Herdr context when unset. |
+| `PI_HERDR_HISTORY` | Set to `0` to disable saving and displaying completed command history. Active runs still have a live preview. |
 | `PI_HERDR_MACHINE` | Saved Herdr SSH machine, taking precedence over the session. Remote `open` needs an absolute directory on that machine; use `send` and `capture` remotely. |
 
 ## Use
 
 Open Herdr from the composer button, the **Open Herdr** command, or the session **+** menu. A blocked agent shows a count on the composer button; clicking it prefers this session's waiting shell, then other waiting panes. Without one, the panel opens to this session's shell or Herdr's focused pane.
 
+- **Start in the project.** Choose **Herdr · New project shell** in the command palette while the panel is open, or click **+** next to **Project panes** in the unfiltered switcher. The directory defaults to the local Pi project. Enter an existing shell name to see its directory and open it directly. The page and agent tools coordinate creation so simultaneous requests for the same name cannot create duplicates.
 - **Switch.** Click the title to search panes, agents, and paths. The amber count jumps to the next waiting agent and marks this session's own shells. **Needs input**, **This session**, and pinned filters are in the pane list and narrow switcher.
+- **Find an agent.** In the pane switcher, choose an agent type to filter the tree. Status counts follow the current search and filters. Click a count to open a matching pane, with this session’s panes first.
+- **Check session jobs.** Expand **Session jobs** in the unfiltered switcher. Each named shell with a local command record shows its latest job and any active manual hold. Click a job to inspect it or choose **Monitor this shell** to watch it beside your current terminal. **Herdr · Open a failed session job** opens the most recent failure among those rows.
+- **Watch two panes.** Choose **Split monitor** in the header with at least two panes available. The secondary pane is read-only. Pick another pane from its selector or use **Swap main and monitor** to type there. The two panes stack in narrow panels. Use **Herdr · Previous pane** to return to your last open terminal. These actions leave the Herdr workspace layout intact.
+- **Inspect command output.** Open a local session shell and expand the command summary above its terminal. Check live output, duration and exit codes, or review a command and its output with **Quote in session** before adding them to the draft. With at least two records, search the command, retained output or launch directory. Combine words with `exit:1` for an exact exit code, or click the failure count to show only failures. Expanded history refreshes every 1.2 seconds during an active job. Completed history and collapsed summaries follow changes in the shared snapshot. A command can continue running after a tool timeout.
+- **Follow a job from chat.** Below the composer, up to three notices show the latest job per shell in this Pi session. Running jobs, failures, interruptions and successes lasting at least ten seconds qualify. Click a notice or a `run` link in a tool step to open that command. Use **Herdr · Open latest session command** to find the latest job again. Turn notices off in Herdr preferences. The shared snapshot refreshes about every three seconds while the page is visible, so brief intermediate states may be skipped.
+- **Investigate a failure.** Open a file and line from the output in Pi Files. Relative references use the shell’s directory at launch. **Ask Pi to diagnose** opens an editable preview with the command, directory, output and exit code. Review it for secrets before inserting it. Nothing is sent automatically. A run from this session can also take you back to the conversation that started it, including an active subagent tab.
+- **Take over a terminal.** Under **More actions**, select **Take control for 15 min**. The header shows when the hold expires. Renew it from the menu or return control from the header. The plugin refuses new agent `run`, `send`, `prompt` and `close` calls for that terminal. During a hold, `list` reports `controlUntil` in Unix milliseconds. Reads and collecting an existing job still work. Running processes continue and you can type in the panel.
+- **Save a project layout.** In the unfiltered pane switcher, expand **Project panes**. For a local Pi folder, the list includes terminals in that directory and its subdirectories, including other sessions. Save the primary pane alone or together with its read-only monitor. Restore matches live terminal IDs. It never restarts a job or transfers shell ownership.
 - **Create and organize.** **+** creates a workspace, tab, split, or **New session shell** shared with this session's agent tools. **More actions** pins, renames, moves, resizes, closes panes, and focuses a workspace, tab, or agent in Herdr.
 - **Type directly.** Click or tap the screen and type, including IME input. Shift+Tab leaves the screen; **Keys** toggles extra touch keys. Multiline paste opens a review sheet and inserts literally without an added Enter.
-- **Read, copy, and quote.** **Find in output** searches the screen; **History** reads up to 500 recent lines. Its toolbar shows line and match counts, **Quote filtered** (or **Quote**), and **Clear history filter**. Scroll up to pause; **Jump to latest** resumes. **Quote in Pi** previews selected or recent output before adding it to the matching draft. **Copy output** copies plain text.
+- **Read, copy, and quote.** **Find in output** searches the screen; **History** reads up to 500 recent lines. Its toolbar shows line and match counts, **Quote filtered** (or **Quote**), and **Clear history filter**. Scroll up to pause; **Jump to latest** resumes. **Quote in session** previews selected or recent output before adding it to the matching draft. **Copy output** copies plain text.
+- **Choose a conversation.** In **Quote in session**, choose the main conversation or a subagent. Use **Keep for later** to switch panes and append another selection. Editing and switching the target leave chat drafts untouched. If the target editor is unavailable, use **Open conversation**, then return to Herdr to finish. **Add to draft** inserts the reviewed text without sending it. Closing the Herdr tab or refreshing the page discards the temporary review.
 - **Files and preferences.** Local folders and `path:line` references open in Pi Files when available. Theme, size, wrapping, and pins live in Pi Preferences and the panel's **Appearance** menu. **Back to chat** returns to the conversation without closing Herdr.
 
-**Live** streams `herdr terminal session observe` over an owner-authenticated WebSocket with single-use pane URLs and renders ANSI frames with xterm.js. **Snapshot** falls back to polling `pane read`. The observer requests 240 columns by 160 rows, which can clip wider screens. When frozen or when a sheet is open, direct input pauses; mouse reporting and graphics belong to the Herdr client. Writes share a per-pane lock and check the stable terminal ID against a fresh snapshot, so a closed or replaced pane stops accepting input.
+**Live** streams `herdr terminal session observe` over an owner-authenticated WebSocket with single-use pane URLs and renders ANSI frames with xterm.js. **Snapshot** falls back to polling `pane read`. The observer requests 240 columns and up to 160 rows, which can clip wider screens. Live connections pause on hidden pages and retry with backoff after errors. **More actions → Reconnect terminals** refreshes both screens without restarting the shell. When frozen or when a sheet is open, direct input pauses; mouse reporting and graphics belong to the Herdr client. Writes share a per-pane lock and check the stable terminal ID against a fresh snapshot, so a closed or replaced pane stops accepting input.
 
 <img src="docs/compact.png" width="260" alt="Touch terminal with keys in the status row"> <img src="docs/switcher.png" width="260" alt="Compact searchable pane switcher"> <img src="docs/short.png" width="260" alt="Short panel keeps output readable">
 
@@ -69,13 +80,30 @@ The 12 tools are individually switchable under **Herdr tools**. Shell names belo
 
 ```js
 const run = tools.zero__herdr__tools__run;
-const result = await run({ shell: "build", command: "npm test", timeout: 30 });
+const result = await run({ shell: "build", command: "npm run check", timeout: 30 });
 return result.timedOut ? await run({ shell: "build", timeout: 120 }) : result;
 ```
 
-`run` sources a private script in the existing shell, so directory changes, variables, and functions persist. Output is captured in a private temporary directory and returned as up to 64,000 UTF-16 code units without ANSI control sequences. Use `send` for interactive programs. A timeout stops waiting but leaves the job running; omit `command` to wait again. `exit N` terminates the pane's shell, so the pane disappears and `run` reports `exited: true`. Herdr alphanumeric IDs such as `wA:p1` are accepted; agent names resolve only when unique, otherwise use a pane ID from `tree`.
+Local `run` calls return a `runId`. If you wait again after a timeout the ID stays the same. `list` reports the most recent `lastRun` ID, state, timestamps and exit code separately from the pane’s Agent status. It omits command text and output. Shell input sent through `send` or typed directly is visible on the terminal itself and has no `run` record.
+
+Use `list({ recent: true })` to get up to eight status summaries per local shell, including any pending job. To inspect a specific run without collecting it, pass `preview` alone with the shell name. This also works during manual control. A preview includes the command, directory when available, status and output tail. Omit `command` and `timeout` for this read.
+
+```js
+const { shells } = await tools.zero__herdr__tools__list({ recent: true });
+const build = shells.find(row => row.shell === "build");
+const id = build?.recentRuns?.[0]?.id;
+if (id) return await tools.zero__herdr__tools__run({ shell: "build", preview: id });
+```
+
+`run` sources a private script in the existing shell, so directory changes, variables, and functions persist. Output is captured in a private temporary directory and returned as up to 64,000 UTF-16 code units without ANSI control sequences. Use `send` for interactive programs. A timeout stops waiting but leaves the job running; omit `command` to wait again. A reported status of 130 is treated as an interrupt and retains its exit code. `exit N` terminates the pane's shell, so the pane disappears and `run` reports `exited: true`. Herdr alphanumeric IDs such as `wA:p1` are accepted; agent names resolve only when unique, otherwise use a pane ID from `tree`.
 
 ## Security
+
+A named local shell keeps its latest eight `run` previews in a private temporary directory. Each record contains the command, launch directory, originating conversation key, timestamps, status and the last 12,000 bytes of combined output. Treat both commands and their output as sensitive. Closing the shell from this plugin removes its local records. Closing it outside Pi can leave files until temporary storage is cleaned. `PI_HERDR_HISTORY=0` disables saving completed previews and hides previously saved ones without deleting them.
+
+Project layout preferences store the local folder, terminal IDs and display names in Pi. They retain up to 16 layouts for each of 64 folders. If the main pane has closed, restore is unavailable. If only the monitor has closed, restore opens the main pane alone. The plugin excludes automatic shell titles from saved layouts. Activity notices show only shell names and status. A link to an expired preview cannot recover its contents.
+
+Manual control is a cooperative safeguard for this plugin’s agent tools. It uses a private file keyed by the configured Herdr target and stable terminal ID. It cannot revoke input already submitted, prevent direct CLI access or stop other Herdr clients. An unreadable control record blocks agent input.
 
 HTTP routes require a signed-in Pi owner; agent access is controlled by tool switches. `tree`, `peek`, `focus`, `prompt`, and `wait` can reach other sessions' panes, and shells run with the Herdr user's OS privileges. Enable these only for trusted agents. Text sent through the CLI may appear in process arguments. See [SECURITY.md](SECURITY.md).
 

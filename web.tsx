@@ -8,13 +8,18 @@ import {
 	type SideCommandsProps,
 	sidePart,
 } from "@earendil-works/pi-roam/v1/web/transcript";
+import { CommandActivity, failedRun, sessionRuns } from "./activity.tsx";
+import { useHerdrState } from "./alerts.ts";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { HerdrPane } from "./contract.web.ts";
+import { runFilterMessages } from "./filter-messages.ts";
 import { messages } from "./messages.ts";
 import { paneRoute } from "./navigation.ts";
 import { HerdrPaneView } from "./panel.tsx";
 import { ComposerHerdr, HerdrMark, HerdrTabName, paneCommands } from "./pi-chat.tsx";
 import { herdrPlugin } from "./plugin.ts";
+import { projectMessages } from "./project-messages.ts";
+import { runMessages } from "./run-messages.ts";
 import { HerdrAppearance } from "./settings.ts";
 import { AppearancePicker } from "./settings-view.tsx";
 import { herdrToolCards } from "./tool-cards.tsx";
@@ -27,7 +32,13 @@ export const OpenHerdr: Command = {
 };
 
 /** The Herdr pane's side entry's command: opens the pane in the view's area. */
-function HerdrCommands({ open }: SideCommandsProps<string | undefined>) {
+function HerdrCommands({ open, session }: SideCommandsProps<string | undefined>) {
+	const { body } = useHerdrState(true);
+	const jobs = sessionRuns(body?.snapshot, session);
+	const recent = jobs[0];
+	const failed = jobs.find((item) => failedRun(item.run));
+	useCommand(paneCommands.failedCmd, failed ? () => open(failed.target) : undefined);
+	useCommand(paneCommands.recentCmd, recent ? () => open(recent.target) : undefined);
 	useCommand(OpenHerdr, () => open());
 	return null;
 }
@@ -55,8 +66,14 @@ export default defineFacet((_host, self) => {
 	command(self, OpenHerdr);
 	for (const action of Object.values(paneCommands)) command(self, action);
 	composerPart(self, { slot: "footer", part: herdrPlugin.id("composer"), component: ComposerHerdr });
+	composerPart(self, { slot: "below", part: herdrPlugin.id("activity"), component: CommandActivity });
 	herdrToolCards(self);
-	self.contribute(Translations, messages.translations);
+	self.contribute(Translations, [
+		...messages.translations,
+		...runMessages.translations,
+		...projectMessages.translations,
+		...runFilterMessages.translations,
+	]);
 	switchesPage(self, HerdrToolsKind, {
 		title: messages.message("toolsTitle"),
 		icon: HerdrMark,

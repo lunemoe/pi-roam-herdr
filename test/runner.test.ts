@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -44,7 +44,9 @@ Hello '世界'
 END
 printf 'stderr\\n' >&2
 false`);
+	assert.match(result.runId, /^run-[A-Za-z0-9]+$/);
 	assert.deepEqual(result, {
+		runId: result.runId,
 		output: "Hello '世界'\nstderr\n",
 		exitCode: 1,
 		timedOut: false,
@@ -53,7 +55,16 @@ false`);
 		skipped: 0,
 	});
 	assert.equal((await run('pwd; echo "$ANSWER"')).output, "/tmp\n42\n");
-	assert.deepEqual(await readdir(root), []);
+	if (process.env.PI_HERDR_HISTORY !== "0") {
+		assert.deepEqual(await readdir(root), ["history.json"]);
+		const [last, first] = JSON.parse(await readFile(join(root, "history.json"), "utf8"));
+		assert.equal(first.id, result.runId);
+		assert.equal(first.exitCode, 1);
+		assert.equal(first.output, result.output);
+		assert.equal(last.exitCode, 0);
+	} else {
+		assert.deepEqual(await readdir(root), []);
+	}
 });
 
 it("limits output and counts skipped characters", async (t) => {
@@ -74,6 +85,7 @@ it("rejects concurrent writes and waits for actual completion after a timeout", 
 	assert.equal(partial.output, "start\n");
 	await assert.rejects(run("echo too-early"), /busy/);
 	const collected = await run(undefined);
+	assert.equal(collected.runId, partial.runId);
 	assert.equal(collected.output, "start\n");
 	assert.equal(collected.exitCode, 0);
 	await assert.rejects(run(undefined), /No pending/);

@@ -81,3 +81,6 @@ export function quoteText(name: string, id: string, text: string) {
 	const fence = "`".repeat(Math.max(3, ...Array.from(text.matchAll(/`+/g), (match) => match[0].length + 1)));
 	return `\nHerdr · ${name.replace(/[\r\n]/g, " ")} (${id})\n${fence}text\n${text.trimEnd()}\n${fence}\n`;
 }
+
+/** Only surface activity from shells owned by the current Pi session. */
+export const HerdrActivity = herdrPlugin.preference<boolean>("activity", { version: 1, schema: bool(), default: true });

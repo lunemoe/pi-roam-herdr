@@ -1,3 +1,4 @@
+import type { SessionId } from "@earendil-works/pi-roam/v1";
 import {
 	ArrowDownwardIcon,
 	ArrowUpwardIcon,
@@ -25,6 +26,8 @@ import s from "./panel.module.css";
 import { INPUT_PATH, PANE_PATH } from "./paths.ts";
 import type { useHerdrFiles } from "./pi-files.tsx";
 import { quoteText } from "./preferences.ts";
+import type { Quote } from "./quote-review.tsx";
+import { RunHistory } from "./run-history.tsx";
 import type { HerdrPane } from "./types.ts";
 import { useLive } from "./use-live.ts";
 import { postJson, usePoll } from "./use-poll.ts";
@@ -47,8 +50,13 @@ const KEY_BUTTONS: readonly (readonly [string, string])[] = [
 ];
 
 type Props = {
+	monitor?: boolean;
+	reconnect?: number;
+	originSession?: SessionId;
+	runId?: string;
+	clearRun?: () => void;
 	files: ReturnType<typeof useHerdrFiles>;
-	insert?: (text: string) => boolean;
+	quote?: Quote;
 	quoteRequest: number;
 	pane: HerdrPane;
 	visible: boolean;
@@ -103,8 +111,13 @@ const Output = memo(function Output({
 });
 
 export function Terminal({
+	monitor = false,
+	reconnect = 0,
+	originSession,
+	runId,
+	clearRun,
 	files,
-	insert,
+	quote,
 	quoteRequest,
 	pane,
 	visible,
@@ -117,16 +130,23 @@ export function Terminal({
 	const { t } = useMessages(messages);
 	const id = pane.pane_id;
 	const [history, setHistory] = useState(false);
-	const live = useLive(id, pane.scroll?.viewport_rows, visible && !disconnected);
+	const [attempt, retry] = useState(0);
+	const live = useLive(
+		id,
+		pane.scroll?.viewport_rows,
+		visible && !disconnected,
+		reconnect + attempt,
+		pane.terminal_id,
+	);
 	const showLive = !!live && !history && !find;
 	const {
 		body,
 		error: pollError,
 		refresh,
 	} = usePoll(
-		`${PANE_PATH}?pane=${encodeURIComponent(id)}&source=recent&lines=500&format=ansi`,
+		`${PANE_PATH}?pane=${encodeURIComponent(id)}&source=recent&lines=500&format=ansi${pane.terminal_id ? `&terminal=${encodeURIComponent(pane.terminal_id)}` : ""}`,
 		1500,
-		visible && !showLive,
+		visible && !disconnected && !showLive,
 	);
 	const error = showLive ? "" : pollError;
 	const latest = String(body?.text ?? "");
@@ -164,7 +184,7 @@ export function Terminal({
 	);
 	// A queued Enter must never outlive the pane it was typed in.
 	useLayoutEffect(() => () => queue.discard(), [queue]);
-	const disabled = !!failure || !!error || (!body && !live) || disconnected || !visible;
+	const disabled = monitor || !!failure || !!error || (!body && !live) || disconnected || !visible;
 	useEffect(() => {
 		if (disabled) queue.discard();
 	}, [disabled, queue]);
@@ -205,7 +225,7 @@ export function Terminal({
 	}
 	const dir = locationOf(pane) || files.projectFolder || "";
 	const [selection, setSelection] = useState("");
-	const [review, setReview] = useState<{ readonly kind: "quote" | "paste"; readonly text: string }>();
+	const [paste, setPaste] = useState<string>();
 	const [references, setReferences] = useState(false);
 	const preview = useRef<HTMLTextAreaElement>(null);
 	const refFiles = useMemo(
@@ -213,7 +233,7 @@ export function Terminal({
 		[screen.plain, files.openFile],
 	);
 	useLayoutEffect(() => {
-		if (!insert || !visible) return;
+		if (!quote || !visible) return;
 		const changed = () => {
 			const sel = window.getSelection();
 			setSelection(
@@ -227,31 +247,23 @@ export function Terminal({
 		};
 		document.addEventListener("selectionchange", changed);
 		return () => document.removeEventListener("selectionchange", changed);
-	}, [insert, visible]);
+	}, [quote, visible]);
 	function reviewQuote(fromHistory = false) {
-		setReview({
-			kind: "quote",
-			text: (
-				selection || (fromHistory ? historyText : screen.plain.trimEnd().split("\n").slice(-24).join("\n"))
-			).slice(-12000),
-		});
+		const text = (
+			selection || (fromHistory ? historyText : screen.plain.trimEnd().split("\n").slice(-24).join("\n"))
+		).slice(-12000);
+		if (!text.trim()) return;
+		quote?.(quoteText(paneName(pane), id, text));
 		setReferences(false);
 	}
 	const handled = useRef(quoteRequest);
 	useLayoutEffect(() => {
 		if (quoteRequest !== handled.current) {
 			handled.current = quoteRequest;
-			setReview({
-				kind: "quote",
-				text: (selection || screen.plain.trimEnd().split("\n").slice(-24).join("\n")).slice(-12000),
-			});
-			setReferences(false);
+			reviewQuote();
 		}
-	}, [quoteRequest, selection, screen.plain]);
-	const reviewing = review !== undefined && (review.kind === "paste" || !!insert);
-	useLayoutEffect(() => {
-		if (!insert && review?.kind === "quote") setReview(undefined);
-	}, [insert, review]);
+	});
+	const reviewing = paste !== undefined;
 	useLayoutEffect(() => {
 		if (reviewing) preview.current?.focus();
 	}, [reviewing]);
@@ -282,6 +294,18 @@ export function Terminal({
 			data-frozen={frozen !== undefined && !term ? "true" : undefined}
 		>
 			<div className={s.surface} inert={overlay}>
+				{pane.terminal_id && pane.tokens?.pi_roam_shell && pane.tokens.pi_roam_session && !disconnected && (
+					<RunHistory
+						key={runId}
+						originSession={originSession}
+						pane={pane}
+						visible={visible}
+						quote={monitor ? undefined : quote}
+						runId={runId}
+						clearRun={clearRun}
+						openFile={monitor ? undefined : files.openFile}
+					/>
+				)}
 				{find && (
 					<div className={s.find}>
 						<input
@@ -324,7 +348,7 @@ export function Terminal({
 							{t("historyLines").replace("%d", String(screen.plain ? screen.plain.split("\n").length : 0))}
 						</span>
 						{term && <span>· {hits.length}</span>}
-						{insert && (
+						{quote && (
 							<button type="button" disabled={!historyText.trim()} onClick={() => reviewQuote(true)}>
 								{term ? t("quoteHistory") : t("quote")}
 							</button>
@@ -352,6 +376,7 @@ export function Terminal({
 							type="button"
 							onClick={() => {
 								queue.resume();
+								if (!live) retry((n) => n + 1);
 								setFailure("");
 								refresh.current();
 								direct.current?.focus({ preventScroll: true });
@@ -370,7 +395,7 @@ export function Terminal({
 								setHistory(true);
 							}
 						}}
-						title={t("direct")}
+						title={monitor ? undefined : t("direct")}
 						className={s.output}
 						data-output=""
 						data-wrap={wrap}
@@ -398,24 +423,26 @@ export function Terminal({
 							<span className={s.muted}>{body ? t("noOutput") : t("connecting")}</span>
 						)}
 					</pre>
-					<CommandScope keeps="control-keys">
-						<DirectInput
-							field={direct}
-							disabled={disabled}
-							onFocusChange={setCapturing}
-							send={(input) => {
-								if (!disabled) {
-									jump();
-									queue.push(input);
-								}
-							}}
-							multiline={(text) => {
-								setReferences(false);
-								setReview({ kind: "paste", text });
-							}}
-						/>
-					</CommandScope>
-					{selection && insert && (
+					{!monitor && (
+						<CommandScope keeps="control-keys">
+							<DirectInput
+								field={direct}
+								disabled={disabled}
+								onFocusChange={setCapturing}
+								send={(input) => {
+									if (!disabled) {
+										jump();
+										queue.push(input);
+									}
+								}}
+								multiline={(text) => {
+									setReferences(false);
+									setPaste(text);
+								}}
+							/>
+						</CommandScope>
+					)}
+					{selection && quote && (
 						<button
 							className={s.quoteSelection}
 							type="button"
@@ -436,12 +463,17 @@ export function Terminal({
 					)}
 				</div>
 				<div className={s.meta}>
-					<span className={s.signal} data-offline={disabled} data-state={status} title={t(status)} />
+					<span
+						className={s.signal}
+						data-offline={disconnected || !!error}
+						data-state={status}
+						title={t(status)}
+					/>
 					<span className={s.sync} data-state={status}>
 						{t(status)}
 					</span>
 					<code>{id}</code>
-					{files.openFolder ? (
+					{!monitor && files.openFolder ? (
 						<button
 							className={s.cwd}
 							type="button"
@@ -457,12 +489,12 @@ export function Terminal({
 							{dir}
 						</span>
 					)}
-					{refFiles.length > 0 && (
+					{!monitor && refFiles.length > 0 && (
 						<IconButton label={t("openFile")} onClick={() => setReferences(true)}>
 							<DescriptionIcon />
 						</IconButton>
 					)}
-					{insert && (
+					{quote && (
 						<button
 							className={s.quoteButton}
 							type="button"
@@ -476,14 +508,16 @@ export function Terminal({
 						</button>
 					)}
 					{capturing && <span className={s.direct}>{t("direct")}</span>}
-					<IconButton
-						label={t("keys")}
-						title={t("keysHint")}
-						active={showKeys}
-						onClick={() => setShowKeys(!showKeys)}
-					>
-						<KeyboardIcon />
-					</IconButton>
+					{!monitor && (
+						<IconButton
+							label={t("keys")}
+							title={t("keysHint")}
+							active={showKeys}
+							onClick={() => setShowKeys(!showKeys)}
+						>
+							<KeyboardIcon />
+						</IconButton>
+					)}
 					<IconButton
 						label={t("copy")}
 						title={t("copyOutputHint")}
@@ -515,13 +549,20 @@ export function Terminal({
 							<HistoryIcon />
 						</IconButton>
 					) : (
-						<IconButton label={t("refreshOutput")} title={t("refreshHint")} onClick={() => refresh.current()}>
+						<IconButton
+							label={t("refreshOutput")}
+							title={t("refreshHint")}
+							onClick={() => {
+								refresh.current();
+								retry((n) => n + 1);
+							}}
+						>
 							<RefreshIcon />
 						</IconButton>
 					)}
 				</div>
-				<p className={s.directHint}>{t("terminalDirectHint")}</p>
-				{showKeys && (
+				{!monitor && <p className={s.directHint}>{t("terminalDirectHint")}</p>}
+				{!monitor && showKeys && (
 					<div className={s.keys}>
 						{KEY_BUTTONS.map(([name, label]) => (
 							<button
@@ -549,7 +590,7 @@ export function Terminal({
 					onKeyDown={(event) => {
 						if (event.key === "Escape") {
 							event.stopPropagation();
-							setReview(undefined);
+							setPaste(undefined);
 							setReferences(false);
 						}
 					}}
@@ -560,45 +601,40 @@ export function Terminal({
 						className={s.scrim}
 						aria-label={t("close")}
 						onClick={() => {
-							setReview(undefined);
+							setPaste(undefined);
 							setReferences(false);
 						}}
 					/>
-					{reviewing && review ? (
+					{paste !== undefined ? (
 						<form
 							className={s.review}
 							onSubmit={(e) => {
 								e.preventDefault();
-								const text = review.text;
-								if (!text.trim()) return;
-								if (review.kind === "quote") {
-									if (insert?.(quoteText(paneName(pane), id, text))) setReview(undefined);
-								} else if (!disabled) {
-									jump();
-									queue.push({ text });
-									setReview(undefined);
-									direct.current?.focus({ preventScroll: true });
-								}
+								if (!paste.trim() || disabled) return;
+								jump();
+								queue.push({ text: paste });
+								setPaste(undefined);
+								direct.current?.focus({ preventScroll: true });
 							}}
 						>
 							<strong>
-								{review.kind === "quote" ? <ChatBubbleIcon /> : <KeyboardIcon />}
-								{review.kind === "quote" ? `${t("quote")} · ${paneName(pane)}` : t("pasteTitle")}
+								<KeyboardIcon />
+								{t("pasteTitle")}
 							</strong>
-							<p>{review.kind === "quote" ? t("quoteHint") : t("pasteHint")}</p>
+							<p>{t("pasteHint")}</p>
 							<textarea
-								value={review.text}
-								aria-label={review.kind === "quote" ? t("output") : t("pasteText")}
+								value={paste}
+								aria-label={t("pasteText")}
 								ref={preview}
-								onChange={(e) => setReview({ ...review, text: e.target.value })}
+								onChange={(e) => setPaste(e.target.value)}
 								spellCheck={false}
 							/>
 							<div>
-								<button type="button" onClick={() => setReview(undefined)}>
+								<button type="button" onClick={() => setPaste(undefined)}>
 									{t("cancel")}
 								</button>
-								<button type="submit" disabled={!review.text.trim() || (review.kind === "paste" && disabled)}>
-									{review.kind === "quote" ? t("addDraft") : t("pasteInsert")}
+								<button type="submit" disabled={!paste.trim() || disabled}>
+									{t("pasteInsert")}
 								</button>
 							</div>
 						</form>

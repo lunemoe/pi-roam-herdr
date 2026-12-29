@@ -13,3 +13,17 @@ Include the affected version, a description of the impact, and minimal steps to 
 ## Trust boundary
 
 Herdr is a local terminal control plugin. It can read output, send input, start and stop processes, and control panes with the permissions of the Pi Roam and Herdr user. Page routes require an owner session; agent tools are separately enabled and can reach other sessions' panes in the configured Herdr server. Review tool access and Herdr workspace contents before enabling the plugin for untrusted agents.
+
+## Command output and temporary state
+
+Local `run` uses a private temporary directory per shell. During execution the script and redirected output live on disk. The shell keeps up to eight previews with command text, the launch directory, a conversation key, timestamps, status and the last 12,000 bytes of output per run. Treat commands and output as sensitive. An agent with `run` access in the same Pi session can read a retained preview by ID. `list` returns job metadata without the command or output.
+
+Set `PI_HERDR_HISTORY=0` for the server and workers to stop archiving completed runs and hide existing history. This leaves existing files in place and still allows live previews of pending jobs. Closing a named shell through the plugin removes its local history. External closure or a crash can leave temporary files. This setting cannot remove results already recorded in Pi conversations.
+
+A pending quote stays in page memory until discarded, inserted or unmounted. Review terminal text for credentials and check the selected conversation before adding it to a draft. Personal layouts store the local folder, terminal IDs and display names in Pi preferences.
+
+## Manual control
+
+A 15-minute hold blocks new `run`, `send`, `prompt` and `close` operations through this plugin's agent tools. Already submitted input, running processes, read access, collection of existing jobs and other Herdr clients remain active. The owner can renew or release a hold. An unreadable control record prevents agent writes.
+
+Server and worker processes need the same private temporary storage and Herdr target for coordination. A per-session SQLite lock serializes shell creation. The lock database stores no command text or output. Control records are separate and keyed by stable terminal ID.

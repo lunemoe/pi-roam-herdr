@@ -30,3 +30,9 @@ export const ATTACH_PATH = herdrPlugin.route("attach");
 export function attachPath(pane: string): string {
 	return `${ATTACH_PATH}/${encodeURIComponent(pane)}`;
 }
+
+/** Owner-only local command history, bound to a pane and its stable terminal. */
+export const RUNS_PATH = herdrPlugin.route("runs");
+
+/** POST { pane, terminal, action: "take" | "release" }. */
+export const CONTROL_PATH = herdrPlugin.route("control");

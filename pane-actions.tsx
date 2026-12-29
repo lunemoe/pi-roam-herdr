@@ -5,6 +5,7 @@ import {
 	EditIcon,
 	KeepIcon,
 	KeepOffIcon,
+	KeyboardIcon,
 	MoveUpIcon,
 	OpenInFullIcon,
 	OpenInNewIcon,
@@ -30,10 +31,12 @@ type Props = {
 	disabled: boolean;
 	pinned: boolean;
 	togglePin: () => void;
+	control: (action: "take" | "release") => void;
 	dismiss: () => void;
 	manage: (payload: Record<string, string>) => void;
 	focus: (payload: Record<string, string>) => void;
 	refresh: () => void;
+	reconnect: () => void;
 	view: typeof defaults;
 	update: (changes: Partial<typeof defaults>) => void;
 };
@@ -43,10 +46,12 @@ export function PaneActions({
 	disabled,
 	pinned,
 	togglePin,
+	control,
 	dismiss,
 	manage,
 	focus,
 	refresh,
+	reconnect,
 	view,
 	update,
 }: Props) {
@@ -82,6 +87,20 @@ export function PaneActions({
 			)}
 			{page === "main" && (
 				<>
+					{pane.terminal_id && (
+						<>
+							<button type="button" title={t("takeHint")} disabled={disabled} onClick={() => control("take")}>
+								<KeyboardIcon />
+								{t(pane.controlUntil ? "extend" : "take")}
+							</button>
+							{!!pane.controlUntil && (
+								<button type="button" disabled={disabled} onClick={() => control("release")}>
+									{t("release")}
+								</button>
+							)}
+							<hr />
+						</>
+					)}
 					<button type="button" onClick={togglePin}>
 						{pinned ? <KeepOffIcon /> : <KeepIcon />}
 						{t(pinned ? "unpin" : "pin")}
@@ -89,6 +108,10 @@ export function PaneActions({
 					<button type="button" onClick={() => go("appearance")}>
 						<SettingsIcon />
 						{t("appearance")}
+					</button>
+					<button type="button" onClick={reconnect}>
+						<RefreshIcon />
+						{t("reconnectNow")}
 					</button>
 					<button type="button" onClick={refresh}>
 						<RefreshIcon />

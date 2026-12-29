@@ -1,0 +1,214 @@
+/* The project panes switcher: one compact line, expanded into local project panes and saved layouts. */
+.bar,
+.summary,
+.head,
+.pane,
+.layout,
+.layoutName {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+}
+.project {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	max-height: max(30px, 52%);
+	overflow: hidden;
+	container-type: inline-size;
+	min-width: 0;
+	border-bottom: 1px solid var(--line);
+	background: var(--base);
+	color: var(--sub);
+	font-size: 11.5px;
+	line-height: 1.4;
+}
+.bar {
+	flex: none;
+	padding: 2px 4px 2px 0;
+}
+.project .summary {
+	flex: 1 1 auto;
+	min-width: 0;
+	justify-content: flex-start;
+	gap: 6px;
+	padding: 4px 8px;
+	border-radius: 6px;
+	color: var(--sub);
+	font-size: 11.5px;
+	text-align: left;
+}
+.summary svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+	color: var(--accent);
+}
+.summary .count {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-weight: 600;
+	color: var(--ink);
+}
+.summary .chevron {
+	flex: none;
+	margin-left: auto;
+	color: var(--sub);
+}
+.body {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+	display: grid;
+	gap: 6px;
+	padding: 0 8px 8px 10px;
+	scrollbar-color: var(--line) transparent;
+}
+.head {
+	justify-content: space-between;
+	flex-wrap: wrap;
+	row-gap: 4px;
+}
+.head strong {
+	color: var(--ink);
+	font-size: 11.5px;
+	font-weight: 600;
+}
+.project .save,
+.project .restore {
+	flex: none;
+	padding: 2px 7px;
+	border-radius: 6px;
+	font-size: 11.5px;
+	font-weight: 550;
+	color: var(--accent);
+	white-space: nowrap;
+}
+.panes,
+.layouts {
+	display: grid;
+	gap: 2px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	min-width: 0;
+}
+.project .pane {
+	width: 100%;
+	justify-content: flex-start;
+	gap: 6px;
+	padding: 3px 6px;
+	border-radius: 6px;
+	text-align: left;
+	color: var(--ink);
+}
+.pane[aria-current="true"] {
+	background: var(--soft);
+}
+.tile {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	flex: none;
+	width: 20px;
+	height: 20px;
+	border-radius: 5px;
+	background: var(--soft);
+	color: var(--sub);
+}
+.tile svg {
+	width: 13px;
+	height: 13px;
+}
+.tile[data-state="blocked"] {
+	color: var(--amber);
+	background: var(--gold);
+}
+.tile[data-state="working"] {
+	color: var(--blue);
+	background: var(--blue-tint);
+}
+.pane .name {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-weight: 550;
+}
+.badge {
+	flex: none;
+	padding: 0 5px;
+	border-radius: 5px;
+	background: var(--soft);
+	color: var(--sub);
+	font-size: 10.5px;
+	font-weight: 550;
+	white-space: nowrap;
+}
+.badge[data-kind="other"] {
+	color: var(--amber);
+	background: var(--gold);
+}
+.layout {
+	flex-wrap: wrap;
+	row-gap: 2px;
+	padding: 4px 6px;
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	background: var(--canvas);
+}
+.layoutName {
+	flex: 1 1 100%;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	color: var(--ink);
+	font-weight: 550;
+}
+.closed {
+	flex: 0 1 auto;
+	min-width: 0;
+	padding: 0 5px;
+	border-radius: 5px;
+	background: var(--gold);
+	color: var(--amber);
+	font-size: 10.5px;
+	font-weight: 550;
+}
+.project .restore {
+	margin-left: auto;
+}
+.project .remove {
+	flex: none;
+	width: 22px;
+	height: 22px;
+	border-radius: 6px;
+	color: var(--sub);
+}
+.remove svg {
+	width: 14px;
+	height: 14px;
+}
+.note,
+.failed {
+	margin: 0;
+	font-size: 11px;
+	color: var(--sub);
+}
+.failed {
+	color: var(--danger);
+}
+
+.project .create {
+	width: 28px;
+	height: 28px;
+	flex: none;
+	color: var(--accent);
+}

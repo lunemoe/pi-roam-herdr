@@ -10,7 +10,11 @@ import { useConversationLocation } from "@earendil-works/pi-roam/v1/web/sessions
 import { useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useContext, useMemo } from "react";
 
-type HerdrFiles = { openFolder?: () => void; openFile?: (path: string, line?: number) => void; projectFolder?: string };
+type HerdrFiles = {
+	openFolder?: () => void;
+	openFile?: (path: string, line?: number, origin?: Element) => void;
+	projectFolder?: string;
+};
 export function useHerdrFiles(
 	session: SessionId,
 	conversation: ConversationKey,
@@ -36,10 +40,10 @@ export function useHerdrFiles(
 		return {
 			projectFolder,
 			openFolder: base ? () => side.open(FilesPane, { conversation, spot: { machine, path: base } }) : undefined,
-			openFile(path, line) {
+			openFile(path, line, origin) {
 				const full = isFullPath(path) ? resolvedPath(path, "") : base ? resolvedPath(base, path) : undefined;
 				if (!full) return;
-				if (linkHere && links?.named(full)) links.open(full, line);
+				if (linkHere && links?.named(full)) links.open(full, line, origin);
 				else side.open(FilePane, { machine, path: full }, { pending: true });
 			},
 		};

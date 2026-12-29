@@ -1296,3 +1296,376 @@
 		animation: none;
 	}
 }
+
+/* Dual view: primary terminal and a read-only monitor beside it, stacked on narrow panes. */
+.stage {
+	display: flex;
+	flex-direction: row;
+	flex: 1;
+	min-height: 0;
+	min-width: 0;
+}
+.primary {
+	display: flex;
+	flex-direction: column;
+	flex: 1 1 0;
+	min-height: 0;
+	min-width: 0;
+}
+.monitor {
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 42%;
+	min-height: 0;
+	min-width: 0;
+	max-width: 560px;
+	border-left: 1px solid var(--line);
+	background: var(--canvas);
+}
+.monitorBar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	flex: none;
+	height: 36px;
+	padding: 0 6px 0 10px;
+	border-bottom: 1px solid var(--line);
+	background: var(--base);
+	min-width: 0;
+}
+.monitorTag {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	flex: none;
+	font-size: 11.5px;
+	font-weight: 600;
+	color: var(--amber);
+	white-space: nowrap;
+}
+.monitorTag svg {
+	width: 15px;
+	height: 15px;
+}
+.monitorBar select {
+	flex: 1;
+	min-width: 0;
+	height: 26px;
+	font: inherit;
+	font-size: 12px;
+	color: var(--ink);
+	background: var(--paper);
+	border: 1px solid var(--line);
+	border-radius: 7px;
+	padding: 0 6px;
+	text-overflow: ellipsis;
+}
+.monitorBar select:focus-visible {
+	outline: 2px solid var(--semantic-color-focus-halo, #4686ed);
+	outline-offset: -2px;
+}
+.monitorBar .icon {
+	width: 26px;
+	height: 26px;
+}
+.monitorEmpty {
+	display: grid;
+	place-items: center;
+	flex: 1;
+	padding: 16px;
+	color: var(--sub);
+	font-size: 12px;
+	text-align: center;
+}
+.stage[data-split="stack"] {
+	flex-direction: column;
+}
+.stage[data-split="stack"] .monitor {
+	max-width: none;
+	border-left: 0;
+	border-top: 1px solid var(--line);
+}
+.monitor .output {
+	cursor: text;
+}
+.monitorBar {
+	flex-shrink: 1;
+	min-height: 28px;
+}
+.stage[data-split] .directHint {
+	display: none;
+}
+.stage[data-split] .meta {
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+/* Agent overview in the switcher: filter chips, state counts and quick jumps. */
+.agentBar {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	flex: none;
+	margin: 4px 12px 6px;
+	padding-bottom: 6px;
+	border-bottom: 1px solid var(--line);
+	min-width: 0;
+}
+.agents,
+.states {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.agents button {
+	flex: none;
+	padding: 4px 8px;
+	font-size: 11.5px;
+	font-weight: 550;
+	color: var(--sub);
+	border-radius: 7px;
+	white-space: nowrap;
+}
+.agents button[aria-pressed="true"] {
+	background: var(--herdr-tint);
+	color: var(--accent);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.states button {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 3px 7px;
+	font-size: 11px;
+	font-weight: 550;
+	color: var(--sub);
+	border-radius: 7px;
+	white-space: nowrap;
+}
+.states button i {
+	width: 6px;
+	height: 6px;
+	border-radius: 50%;
+	background: var(--sub);
+}
+.states button[data-state="blocked"] {
+	color: var(--amber);
+	background: var(--gold);
+}
+.states button[data-state="blocked"] i {
+	background: var(--amber);
+}
+.states button[data-state="working"] {
+	color: var(--blue);
+	background: var(--blue-tint);
+}
+.states button[data-state="working"] i {
+	background: var(--blue);
+}
+.states button[data-state="done"] {
+	color: var(--green);
+	background: var(--green-tint);
+}
+.states button[data-state="done"] i {
+	background: var(--green);
+}
+.states button span {
+	font-variant-numeric: tabular-nums;
+	opacity: 0.8;
+}
+.states button:disabled {
+	opacity: 0.55;
+}
+.panel .agentChip {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	flex: none;
+	max-width: 50%;
+	padding: 3px 6px;
+	border-radius: 7px;
+	font-size: 11px;
+	font-weight: 550;
+	color: var(--accent);
+	background: var(--herdr-tint);
+}
+.agentChip svg {
+	width: 13px;
+	height: 13px;
+}
+.agentChip span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+@container (width < 390px) {
+	.agentBar {
+		margin-inline: 8px;
+	}
+}
+.controlNotice {
+	display: flex;
+	flex: none;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	padding: 3px 10px;
+	background: var(--gold);
+	color: var(--amber);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.panel .controlNotice button {
+	padding: 4px 7px;
+	color: inherit;
+	font-weight: 600;
+}
+/* A session-scoped preview remains available across pane switches, even when a run leaves history. */
+.panel .resumeQuote {
+	flex: none;
+	background: var(--herdr-tint);
+	color: var(--accent);
+	justify-content: flex-start;
+	padding: 6px 10px;
+	border-radius: 0;
+	font-weight: 550;
+	flex-wrap: wrap;
+}
+.resumeQuote small,
+.quoteReview small {
+	font-size: 11.5px;
+	font-weight: 400;
+	color: var(--sub);
+}
+.resumeQuote small {
+	margin-left: auto;
+}
+.panel .quoteReview {
+	max-width: 700px;
+	margin-inline: auto;
+	grid-template-columns: minmax(0, 1fr);
+	gap: 9px;
+}
+.quoteReview header,
+.quoteReview footer,
+.quoteTarget {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+.quoteReview header,
+.quoteTarget {
+	justify-content: space-between;
+}
+.quoteReview header button {
+	font-size: 12px;
+	color: var(--sub);
+}
+.quoteTarget {
+	font-size: 12px;
+	color: var(--sub);
+}
+.quoteTarget button {
+	max-width: 100%;
+	min-width: 0;
+	overflow: hidden;
+	background: var(--base);
+	color: var(--ink);
+	border: 1px solid var(--line);
+}
+.quoteTarget button > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.quoteReview footer {
+	justify-content: flex-end;
+}
+.quoteReview footer small {
+	margin-right: auto;
+}
+.quoteReview .openTarget {
+	color: var(--accent);
+	background: var(--herdr-tint);
+}
+.quoteReview textarea {
+	height: clamp(120px, 36vh, 410px);
+}
+.jobs {
+	border-bottom: 1px solid var(--line);
+	padding: 2px 0;
+	color: var(--sub);
+	font-size: 12px;
+}
+.jobs .jobsSummary,
+.job {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	width: 100%;
+}
+.jobs .jobsSummary {
+	flex-wrap: wrap;
+	justify-content: flex-start;
+	padding: 6px 7px;
+}
+.jobs strong {
+	font-weight: 550;
+	color: var(--ink);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+	margin-right: auto;
+}
+.jobs svg {
+	width: 15px;
+	height: 15px;
+}
+.jobs [data-job] {
+	font-size: 11.5px;
+	white-space: nowrap;
+	padding: 2px 4px;
+	border-radius: 4px;
+	font-variant-numeric: tabular-nums;
+}
+.jobs [data-job="live"] {
+	background: var(--blue-tint);
+	color: var(--blue);
+}
+.jobs [data-job="error"] {
+	background: color-mix(in srgb, var(--danger) 9%, transparent);
+	color: var(--danger);
+}
+.jobs [data-job="done"],
+.jobs button[aria-pressed="true"] {
+	color: var(--accent);
+	background: var(--herdr-tint);
+}
+.jobRows {
+	max-height: 235px;
+	overflow: auto;
+	overscroll-behavior: contain;
+}
+.jobRows small {
+	display: block;
+	padding: 3px 7px;
+	font-size: 11.5px;
+}
+.jobs .job button {
+	padding: 5px 7px;
+	min-height: 32px;
+}
+.jobs .job button:first-child {
+	flex: 1 1 auto;
+}
+.jobs .job button[aria-pressed] {
+	flex: none;
+}

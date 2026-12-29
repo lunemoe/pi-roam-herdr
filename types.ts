@@ -25,6 +25,9 @@ export type HerdrTab = {
 
 /** A Herdr pane, with the display-only metadata this plugin reports on the panes it opens. */
 export type HerdrPane = {
+	/** Added by the owner-only snapshot route. No commands or output here. */
+	readonly controlUntil?: number | null;
+	readonly lastRun?: Pick<RunInfo, "id" | "state" | "startedAt" | "finishedAt" | "exitCode">;
 	readonly pane_id: string;
 	readonly workspace_id: string;
 	readonly tab_id: string;
@@ -70,4 +73,18 @@ export type HerdrSnapshot = {
 	readonly tabs?: readonly HerdrTab[];
 	readonly panes?: readonly HerdrPane[];
 	readonly agents?: readonly HerdrAgent[];
+};
+
+/** Owner-visible local command preview. Times are Unix milliseconds, skipped counts omitted raw bytes. */
+export type RunInfo = {
+	readonly id: string;
+	readonly command: string;
+	readonly conversation?: string;
+	readonly cwd?: string;
+	readonly state: "pending" | "running" | "completed" | "interrupted" | "exited";
+	readonly startedAt: number;
+	readonly finishedAt?: number;
+	readonly exitCode: number | null;
+	readonly output: string;
+	readonly skipped: number;
 };

@@ -1,13 +1,18 @@
 import { PAGE_SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { useEffect, useRef, useState } from "react";
 
-class AccessDenied extends Error {}
+export class AccessDenied extends Error {}
 type ResponseBody = Record<string, unknown>;
-async function readJson(address: string, init?: RequestInit): Promise<ResponseBody> {
+// Leave room for a snapshot (5 s) and a pane read (10 s). A stalled GET must not block all future polls.
+export function readJson(address: string, signal: AbortSignal) {
+	return requestJson(address, { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
+}
+
+async function requestJson(address: string, init: RequestInit): Promise<ResponseBody> {
 	// Pi Roam signs the current tab in with a bearer token. HTTP routes have no ambient cookie.
 	const token = sessionStorage.getItem(PAGE_SIGN_IN_STORAGE);
 	if (!token) throw new AccessDenied("Sign in to Pi Roam to connect to Herdr.");
-	const headers = new Headers(init?.headers);
+	const headers = new Headers(init.headers);
 	headers.set("Authorization", `Bearer ${token}`);
 	const response = await fetch(address, { ...init, mode: "same-origin", redirect: "error", headers });
 	if (response.status === 401) throw new AccessDenied("Sign in to Pi Roam to connect to Herdr.");
@@ -17,9 +22,10 @@ async function readJson(address: string, init?: RequestInit): Promise<ResponseBo
 	if (body?.ok !== true) throw new Error(body?.error ?? "Unexpected response from Herdr");
 	return body;
 }
-export function postJson(address: string, payload: ResponseBody) {
-	return readJson(address, {
+export function postJson(address: string, payload: ResponseBody, signal?: AbortSignal) {
+	return requestJson(address, {
 		method: "POST",
+		signal,
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify(payload),
 	});
@@ -48,9 +54,9 @@ export function usePoll(address: string, interval: number, visible: boolean) {
 			}
 			running = true;
 			try {
-				const data = await readJson(address, { signal: controller.signal, cache: "no-store" });
+				const data = await readJson(address, controller.signal);
 				if (controller.signal.aborted) return;
-				const value = typeof data.text === "string" ? data.text : JSON.stringify(data.snapshot);
+				const value = typeof data.text === "string" ? data.text : JSON.stringify(data.snapshot ?? data);
 				const changed = value !== previous;
 				if (changed) {
 					setBody(data);
@@ -65,11 +71,11 @@ export function usePoll(address: string, interval: number, visible: boolean) {
 					setBody(undefined);
 					previous = undefined;
 				}
-				next = Math.min(15000, Math.max(interval, next) * 2);
+				next = Math.min(15000, Math.max(1000, interval, next) * 2);
 				setError(err instanceof Error ? err.message : String(err));
 			} finally {
 				running = false;
-				if (!controller.signal.aborted) timer = setTimeout(load, again ? 0 : next);
+				if (!controller.signal.aborted && (again || next > 0)) timer = setTimeout(load, again ? 0 : next);
 				again = false;
 			}
 		};
@@ -78,11 +84,13 @@ export function usePoll(address: string, interval: number, visible: boolean) {
 			void load();
 		};
 		document.addEventListener("visibilitychange", load);
+		window.addEventListener("online", load);
 		void load();
 		return () => {
 			controller.abort();
 			clearTimeout(timer);
 			document.removeEventListener("visibilitychange", load);
+			window.removeEventListener("online", load);
 		};
 	}, [address, interval, visible]);
 	return { body, error, refresh };

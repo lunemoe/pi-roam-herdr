@@ -1,122 +1,94 @@
-// Live Herdr attention for the Pi composer. One shared, abortable poll; no terminal state is copied into Pi things.
-import { PAGE_SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
-import { useEffect, useMemo, useState } from "react";
+// One snapshot per visible page, shared by session composers and open Herdr views.
+import { useMemo, useSyncExternalStore } from "react";
 import { belongs } from "./navigation.ts";
 import { STATE_PATH } from "./paths.ts";
-import type { HerdrPane, HerdrSnapshot } from "./types.ts";
+import type { HerdrSnapshot } from "./types.ts";
+import { AccessDenied, readJson } from "./use-poll.ts";
 
-export type HerdrPresence = {
-	readonly ready: boolean;
-	readonly blocked: readonly HerdrPane[];
-	readonly ownBlocked: readonly HerdrPane[];
-	readonly otherBlocked: readonly HerdrPane[];
-};
-/** Stable identity for a blocked pane: terminal ID when present, so focus changes never retarget typing. */
-const EMPTY: HerdrPresence = { ready: false, blocked: [], ownBlocked: [], otherBlocked: [] };
-let current: HerdrPresence = EMPTY;
+type Snapshot = { body?: { snapshot: HerdrSnapshot; local: boolean }; error: string };
+const EMPTY: Snapshot = { error: "" };
+let current = EMPTY;
 let timer: ReturnType<typeof setTimeout> | undefined;
-let running = false;
+let active: AbortController | undefined;
 let again = false;
 let wait = 3000;
-let controller: AbortController | undefined;
 const listeners = new Set<() => void>();
-function notify() {
-	for (const listener of listeners) listener();
+function publish(state: Snapshot) {
+	current = state;
+	for (const notify of listeners) notify();
 }
-function set(value: HerdrPresence) {
-	current = value;
-	notify();
+function pause() {
+	clearTimeout(timer);
+	active?.abort();
+	active = undefined;
+	again = false;
 }
-
-async function read() {
-	if (document.hidden || running || !listeners.size) {
+async function load() {
+	clearTimeout(timer);
+	if (document.hidden || !listeners.size) return;
+	if (active) {
 		again = true;
 		return;
 	}
-	const token = sessionStorage.getItem(PAGE_SIGN_IN_STORAGE);
-	if (!token) {
-		// Sign-in can arrive after the composer mounts; keep a slow retry rather than stopping forever.
-		if (listeners.size && !document.hidden) timer = setTimeout(read, 3000);
-		return;
-	}
-	running = true;
-	controller = new AbortController();
+	const request = new AbortController();
+	active = request;
 	try {
-		const res = await fetch(STATE_PATH, {
-			headers: { Authorization: `Bearer ${token}` },
-			cache: "no-store",
-			mode: "same-origin",
-			redirect: "error",
-			signal: controller.signal,
-		});
-		if (!res.ok) throw new Error(String(res.status));
-		const body = await res.json();
-		if (body?.ok !== true) throw new Error("unavailable");
-		const panes = ((body.snapshot ?? {}) as HerdrSnapshot).panes ?? [];
-		const next: HerdrPresence = {
-			ready: true,
-			blocked: panes.filter((p) => p.agent_status === "blocked"),
-			ownBlocked: [],
-			otherBlocked: [],
-		};
-		if (
-			current.ready !== next.ready ||
-			JSON.stringify(
-				next.blocked.map((p) => [p.terminal_id || p.pane_id, p.agent_status, p.tokens?.pi_roam_session ?? ""]),
-			) !==
-				JSON.stringify(
-					current.blocked.map((p) => [
-						p.terminal_id || p.pane_id,
-						p.agent_status,
-						p.tokens?.pi_roam_session ?? "",
-					]),
-				)
-		)
-			set(next);
+		const data = await readJson(STATE_PATH, request.signal);
+		if (request.signal.aborted) return;
+		const body = { snapshot: (data.snapshot ?? {}) as HerdrSnapshot, local: data.local === true };
+		if (current.error || JSON.stringify(current.body) !== JSON.stringify(body)) publish({ body, error: "" });
 		wait = 3000;
 	} catch (error) {
-		if ((error as { name?: string }).name !== "AbortError") {
-			wait = Math.min(15000, wait * 2);
-			if (current.ready || current.blocked.length) set(EMPTY);
-		}
+		if (request.signal.aborted) return;
+		const message = error instanceof Error ? error.message : String(error);
+		// A transport outage keeps the last view read-only. Loss of owner access clears it immediately.
+		if (current.error !== message || error instanceof AccessDenied)
+			publish({ body: error instanceof AccessDenied ? undefined : current.body, error: message });
+		wait = Math.min(15000, wait * 2);
 	} finally {
-		running = false;
-		controller = undefined;
-		if (listeners.size && !document.hidden) timer = setTimeout(read, again ? 0 : wait);
-		else timer = undefined;
-		again = false;
+		if (active === request) {
+			active = undefined;
+			if (listeners.size && !document.hidden) timer = setTimeout(load, again ? 0 : wait);
+			again = false;
+		}
 	}
 }
-function wake() {
-	if (!timer && !running && listeners.size && !document.hidden) void read();
-}
 function visible() {
-	if (!document.hidden) wake();
+	if (document.hidden) pause();
+	else void load();
 }
-if (typeof document !== "undefined") document.addEventListener("visibilitychange", visible);
-
-/** Blocked agents in the configured Herdr session, split into this session's own shells and other panes. */
-export function useHerdrPresence(session?: string): HerdrPresence {
-	const [presence, setPresence] = useState(current);
-	useEffect(() => {
-		const update = () => setPresence(current);
-		listeners.add(update);
-		wake();
-		return () => {
-			listeners.delete(update);
-			if (!listeners.size) {
-				clearTimeout(timer);
-				timer = undefined;
-				controller?.abort();
-				current = EMPTY;
-				wait = 3000;
-				again = false;
-			}
-		};
-	}, []);
+function subscribe(listener: () => void) {
+	listeners.add(listener);
+	if (listeners.size === 1) {
+		document.addEventListener("visibilitychange", visible);
+		window.addEventListener("online", visible);
+		void load();
+	}
+	return () => {
+		listeners.delete(listener);
+		if (!listeners.size) {
+			pause();
+			document.removeEventListener("visibilitychange", visible);
+			window.removeEventListener("online", visible);
+			current = EMPTY;
+			wait = 3000;
+		}
+	};
+}
+/** A tool finishing in the visible conversation is a reason to refresh without waiting for the next tick. */
+export function refreshHerdr() {
+	void load();
+}
+const refresh = { current: refreshHerdr };
+const inactive = () => () => {};
+export function useHerdrState(enabled: boolean) {
+	const state = useSyncExternalStore(enabled ? subscribe : inactive, () => (enabled ? current : EMPTY));
+	return { ...state, refresh };
+}
+export function useHerdrPresence(session?: string) {
+	const { body } = useHerdrState(!!session);
 	return useMemo(() => {
-		const ownBlocked = session ? presence.blocked.filter((p) => belongs(p, session)) : [];
-		const otherBlocked = session ? presence.blocked.filter((p) => !belongs(p, session)) : presence.blocked;
-		return { ready: presence.ready, blocked: presence.blocked, ownBlocked, otherBlocked };
-	}, [presence, session]);
+		const blocked = body?.snapshot.panes?.filter((p) => p.agent_status === "blocked") ?? [];
+		return { blocked, ownBlocked: session ? blocked.filter((p) => belongs(p, session)) : [] };
+	}, [body, session]);
 }

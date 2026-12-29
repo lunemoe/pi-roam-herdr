@@ -4,7 +4,7 @@ import { ErrorLine, PickRow, RowList, SwitchRow, useMessages } from "@earendil-w
 import { type PreferenceControlProps, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useState } from "react";
 import { messages } from "./messages.ts";
-import { type Appearance, HerdrAppearance } from "./settings.ts";
+import { type Appearance, HerdrActivity, HerdrAppearance } from "./settings.ts";
 
 const THEMES: readonly Appearance[] = ["followPi", "day", "night"];
 const LABELS = { followPi: "settingsFollowPi", day: "settingsDay", night: "settingsNight" } as const;
@@ -14,6 +14,7 @@ const SIZE_OPTIONS = SIZES.map((size) => ({ value: String(size), label: `${size}
 /** Native Pi rows: theme, font size, wrapping. All are persisted by the same appearance preference. */
 export function AppearancePicker({ label, description }: PreferenceControlProps) {
 	const { t } = useMessages(messages);
+	const [activity, setActivity] = usePreference(HerdrActivity);
 	const [view, setView] = usePreference(HerdrAppearance);
 	const [failed, setFailed] = useState<string>();
 	const save = (next: typeof view) => {
@@ -46,6 +47,15 @@ export function AppearancePicker({ label, description }: PreferenceControlProps)
 				checked={view.wrap}
 				onChange={(wrap) => void save({ ...view, wrap })}
 				data={{ "data-herdr-preference": "wrap" }}
+			/>
+			<SwitchRow
+				label={t("activity")}
+				description={t("activityHint")}
+				checked={activity}
+				onChange={(value) => {
+					setFailed(undefined);
+					void setActivity(value, BACKGROUND_CONTEXT).catch((err) => setFailed(String(err)));
+				}}
 			/>
 			{failed === undefined ? null : <ErrorLine text={failed} />}
 		</RowList>

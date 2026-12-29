@@ -1,0 +1,61 @@
+.activity {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 5px;
+	flex-wrap: wrap;
+	max-width: 100%;
+}
+.chip {
+	display: inline-flex;
+	align-items: center;
+	max-width: 100%;
+	border-radius: 8px;
+	color: light-dark(#076956, #83dfc9);
+	background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.chip[data-state="error"] {
+	color: light-dark(#a42c35, #ff969d);
+}
+.chip[data-state="live"] {
+	color: light-dark(#1d5f9d, #a2caff);
+}
+.chip button {
+	appearance: none;
+	cursor: pointer;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	padding: 5px 7px;
+	min-height: 28px;
+	border: 0;
+	border-radius: 7px;
+	background: none;
+	color: inherit;
+	font:
+		12px / 1.35 system-ui,
+		sans-serif;
+	white-space: nowrap;
+}
+.chip button:hover {
+	background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.chip button:last-child {
+	flex: none;
+}
+.chip strong {
+	max-width: 16ch;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.chip svg {
+	flex: none;
+	width: 15px;
+	height: 15px;
+}
+@media (pointer: coarse) {
+	.chip button {
+		min-height: 36px;
+	}
+}

@@ -1,5 +1,15 @@
 // What a Herdr tool's card reads: shell links, target agent/pane links and short lines of the calls.
-import { checkValue, type JsonObject, type JsonValue, obj, type Static, str } from "@earendil-works/pi-roam/v1";
+import {
+	checkValue,
+	int,
+	type JsonObject,
+	type JsonValue,
+	obj,
+	oneOf,
+	opt,
+	type Static,
+	str,
+} from "@earendil-works/pi-roam/v1";
 import type { CardArgs } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
 	CAPTURE_TOOL,
@@ -21,6 +31,9 @@ export const HerdrSubject = obj({
 	terminal: str({ min: 1, max: 128 }),
 	pane: str({ min: 1, max: 128 }),
 	shell: str({ min: 1, max: 32 }),
+	runId: opt(str({ max: 68, pattern: "^run-[a-zA-Z0-9]+$" })),
+	state: opt(oneOf("running", "pending", "timedOut", "interrupted", "exited", "completed", "failed")),
+	exitCode: opt(int({ min: 0, max: 255 })),
 });
 export type HerdrSubject = Static<typeof HerdrSubject>;
 
@@ -35,8 +48,24 @@ export type HerdrTarget = Static<typeof HerdrTarget>;
 export function herdrDetails(
 	pane: { readonly pane_id: string; readonly terminal_id?: string },
 	shell: string,
+	result?: { runId: string; interrupted: boolean; exited: boolean; timedOut: boolean; exitCode: number | null },
 ): HerdrSubject {
-	return { terminal: pane.terminal_id || pane.pane_id, pane: pane.pane_id, shell };
+	const subject = { terminal: pane.terminal_id || pane.pane_id, pane: pane.pane_id, shell };
+	if (!result || !pane.terminal_id) return subject;
+	return {
+		...subject,
+		runId: result.runId,
+		state: result.timedOut
+			? "timedOut"
+			: result.interrupted
+				? "interrupted"
+				: result.exited
+					? "exited"
+					: result.exitCode === 0
+						? "completed"
+						: "failed",
+		...(result.exitCode !== null ? { exitCode: result.exitCode } : {}),
+	};
 }
 
 export function herdrTarget(
@@ -49,7 +78,10 @@ export function herdrTarget(
 export type LineOf = (args: JsonObject) => string;
 export const CALL_LINES = {
 	[OPEN_TOOL]: (args) => `open${prefixed(" ", args.name)}${prefixed(": ", args.cwd)}`,
-	[RUN_TOOL]: (args) => `run ${shellOf(args)}${prefixed(": ", args.command)}`,
+	[RUN_TOOL]: (args) =>
+		args.preview
+			? `preview ${shellOf(args)}${prefixed(" ", args.preview)}`
+			: `run ${shellOf(args)}${prefixed(": ", args.command)}`,
 	[SEND_TOOL]: (args) => `send ${shellOf(args)}: ${sentOf(args)}`,
 	[READ_TOOL]: (args) => `read ${shellOf(args)}`,
 	[CAPTURE_TOOL]: (args) => `capture ${shellOf(args)}`,
