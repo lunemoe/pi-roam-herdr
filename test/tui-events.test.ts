@@ -246,6 +246,63 @@ it("rebuilds pane filters from bounded snapshots and unsubscribes when the last 
 	});
 });
 
+it("reconnects immediately with fresh pane filters when a snapshot arrives during retry backoff", async () => {
+	await withDir(async (dir) => {
+		// A Herdr restart rejects subscriptions filtered to panes that no longer exist, until a snapshot retargets them.
+		const herdr = await fakeHerdr(dir, (socket, request) => {
+			const stale = (request.params?.subscriptions ?? []).some((item) => item.pane_id === "w1:p1");
+			if (stale) socket.destroy();
+			else autoAck(socket, request);
+		});
+		const events = tuiEvents(localEnv(herdr.path), { ackMs: 100, retryMs: 3000 });
+		const seen: string[] = [];
+		try {
+			events.update([{ pane_id: "w1:p1" }] as never);
+			events.watch((signal) => seen.push(signal));
+			await waitFor(() => herdr.requests.length === 1, "first subscription with stale pane");
+			await waitFor(() => herdr.sockets[0]?.destroyed === true, "rejected stale subscription closed");
+			events.update([{ pane_id: "w1:p2" }] as never);
+			await waitFor(() => herdr.requests.length === 2, "immediate resubscribe after snapshot", 1000);
+			assert.deepEqual(
+				(herdr.requests[1]?.params?.subscriptions ?? []).filter((item) => item.pane_id),
+				[{ type: "pane.agent_status_changed", pane_id: "w1:p2" }],
+			);
+			await waitFor(() => seen.includes("live"), "live with fresh filters");
+		} finally {
+			events.stop();
+			herdr.close();
+		}
+	});
+});
+
+it("retries promptly after a snapshot even when pane filters did not change", async () => {
+	await withDir(async (dir) => {
+		// A graceful Herdr restart may restore the same pane ids after the socket was lost during backoff.
+		let rejected = false;
+		const herdr = await fakeHerdr(dir, (socket, request) => {
+			if (!rejected) {
+				rejected = true;
+				socket.destroy();
+				return;
+			}
+			autoAck(socket, request);
+		});
+		const events = tuiEvents(localEnv(herdr.path), { ackMs: 100, retryMs: 3000 });
+		const seen: string[] = [];
+		try {
+			events.update([{ pane_id: "w1:p1" }] as never);
+			events.watch((signal) => seen.push(signal));
+			await waitFor(() => herdr.sockets[0]?.destroyed === true, "first subscription closed");
+			events.update([{ pane_id: "w1:p1" }] as never);
+			await waitFor(() => herdr.requests.length === 2, "immediate retry after snapshot", 1000);
+			await waitFor(() => seen.includes("live"), "live after retry");
+		} finally {
+			events.stop();
+			herdr.close();
+		}
+	});
+});
+
 it("refuses remote, stale, inaccessible and mismatched local sockets", async () => {
 	await withDir(async (dir) => {
 		const herdr = await fakeHerdr(dir);

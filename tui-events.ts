@@ -160,9 +160,19 @@ export function tuiEvents(
 				.filter((id) => typeof id === "string" && id.length <= 128 && PANE_ID.test(id))
 				.sort()
 				.slice(0, 256);
-			if (ids.join() === panes.join()) return;
-			panes = ids;
+			const changed = ids.join() !== panes.join();
+			if (changed) panes = ids;
+			if (listeners.size === 0) return;
 			if (subscribing) {
+				if (!changed) return;
+				disconnect();
+				void connect();
+				return;
+			}
+			// A snapshot is proof the server answered: retry now rather than wait out a retry backoff.
+			// Panes that vanished in a Herdr restart would otherwise keep a pending subscription invalid.
+			if (attempt === undefined) {
+				backoff = retryMs;
 				disconnect();
 				void connect();
 			}
