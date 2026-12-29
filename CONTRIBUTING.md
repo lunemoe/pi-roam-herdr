@@ -65,7 +65,7 @@ For the page, use the following additional checks.
 2. Run `npm run check`, `npm test`, and `npm run test:page`.
 3. Run the [live checks](#live-shell-checks) against the installed plugin. Commit, tag `vX.Y.Z` and push `main` and the tag.
 4. From a clean checkout of the tag, run `npm pack --ignore-scripts` with the Node.js version in `.github/workflows/publish.yml`. Attach `pi-roam-herdr-X.Y.Z.tgz` to the GitHub release before publishing it as the latest stable release.
-5. Check [Publish to npm](https://github.com/lunemoe/pi-roam-herdr/actions/workflows/publish.yml). It compares the attachment byte for byte with a package built from the tag. Only the publish job can request an OIDC identity. It publishes the verified tarball with provenance and checks the registry integrity.
+5. Check [Publish to npm](https://github.com/lunemoe/pi-roam-herdr/actions/workflows/publish.yml). It compares the attachment byte for byte with a package built from the tag. Only the publish job can request an OIDC identity. It publishes the verified tarball with provenance and checks registry integrity for up to 25 minutes while npm scans the upload. If the scan takes longer, confirm the registry status before retrying.
 
 To retry the latest stable release, run the workflow on `main` and enter the published tag. A manual run defaults to verification only. Clear **Verify the release without publishing** to publish. A matching version already on npm is left alone.
 

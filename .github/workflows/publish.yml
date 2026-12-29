@@ -74,7 +74,7 @@ jobs:
     needs: verify
     if: github.event_name == 'release' || !inputs.dry_run
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     environment: npm
     permissions:
       contents: read
@@ -96,17 +96,33 @@ jobs:
       - name: Publish with npm trusted publishing and verify integrity
         run: |
           package="pi-roam-herdr@${TAG#v}"
-          if [[ "$(npm view "$package" dist.integrity 2>/dev/null || true)" == "$INTEGRITY" ]]; then
-            echo "$package already matches the release."
-            exit 0
-          fi
-          npm publish "pi-roam-herdr-${TAG#v}.tgz" --ignore-scripts --access public --provenance
-          for attempt in {1..12}; do
-            if [[ "$(npm view "$package" dist.integrity --prefer-online 2>/dev/null || true)" == "$INTEGRITY" ]]; then
-              echo "Verified $package on npm."
+          # A successful publish starts npm's malware scan. Only publish on a definite 404.
+          lookup() {
+            curl --silent --show-error --output "$RUNNER_TEMP/registry.json" \
+              --connect-timeout 5 --max-time 12 --write-out '%{http_code}' \
+              "https://registry.npmjs.org/pi-roam-herdr/${TAG#v}"
+          }
+          verify() {
+            if [[ "$(jq -r '.dist.integrity' "$RUNNER_TEMP/registry.json")" != "$INTEGRITY" ]]; then
+              echo "::error::$package on npm differs from the verified release."
+              exit 1
+            fi
+            echo "Verified $package on npm."
+          }
+          status=$(lookup)
+          case "$status" in
+            200) verify; exit 0 ;;
+            404) npm publish "pi-roam-herdr-${TAG#v}.tgz" --ignore-scripts --access public --provenance ;;
+            *) echo "::error::Registry returned HTTP $status before publish."; exit 1 ;;
+          esac
+          deadline=$((SECONDS + 1500))
+          while (( SECONDS < deadline )); do
+            sleep 20
+            if status=$(lookup) && [[ "$status" == 200 ]]; then
+              verify
               exit 0
             fi
-            sleep 5
+            echo "Waiting for $package to become public (HTTP $status)."
           done
-          echo '::error::Could not verify the published tarball on npm.'
+          echo "::error::npm accepted $package but it is not visible after 25 minutes. Check its status before retrying."
           exit 1
