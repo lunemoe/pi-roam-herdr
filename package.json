@@ -24,6 +24,15 @@
 		"@types/node": "22.19.19",
 		"typescript": "7.1.1-rc"
 	},
+	"files": [
+		"*.ts",
+		"*.tsx",
+		"*.css",
+		"plugin.json",
+		"README.md",
+		"CHANGELOG.md",
+		"LICENSE"
+	],
 	"scripts": {
 		"format": "biome check --write .",
 		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
@@ -33,6 +42,10 @@
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/lunemoe/pi-roam-herdr.git"
+	},
+	"homepage": "https://github.com/lunemoe/pi-roam-herdr#readme",
+	"bugs": {
+		"url": "https://github.com/lunemoe/pi-roam-herdr/issues"
 	},
 	"dependencies": {
 		"@xterm/xterm": "^6.0.0"
