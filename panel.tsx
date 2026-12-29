@@ -24,6 +24,7 @@ import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useHerdrState } from "./alerts.ts";
 import { CoreView } from "./core-view.tsx";
+import { Deliveries } from "./delivery-view.tsx";
 import { Diagnostics } from "./diagnostics.tsx";
 import { IconButton } from "./icon-button.tsx";
 import { LinkAction, LinkedTerminals } from "./link-view.tsx";
@@ -331,6 +332,11 @@ function Panel({ session, conversation, route }: Props) {
 			project={
 				<>
 					<LinkedTerminals {...{ snapshot, session, conversation }} open={pick} />
+					<Deliveries
+						key={JSON.stringify([session, conversation])}
+						{...{ snapshot, session, conversation }}
+						open={pick}
+					/>
 					<CoreView state={body?.core} />
 					<SessionJobs
 						{...{ snapshot, session, selected, monitor: monitored, open: pick }}

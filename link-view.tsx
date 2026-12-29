@@ -73,7 +73,7 @@ export function LinkAction(props: Context & { pane: HerdrPane; disabled: boolean
 				{review.name || review.agent || pane.pane_id} · {terminal}
 			</strong>
 			<p>{t(snapshot.globalAccess ? "global" : "read")}</p>
-			{!snapshot.globalAccess && review.name && review.agent && (
+			{review.name && review.agent && (
 				<label>
 					<input type="checkbox" checked={allow} onChange={(e) => setAllow(e.target.checked)} />
 					{t("allow")}

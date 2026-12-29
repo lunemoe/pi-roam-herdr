@@ -15,6 +15,7 @@ import { registerAttention } from "./attention-view.tsx";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { HerdrPane } from "./contract.web.ts";
 import { coreMessages } from "./core-messages.ts";
+import { deliveryMessages } from "./delivery-messages.ts";
 import { runFilterMessages } from "./filter-messages.ts";
 import { jobMessages } from "./job-messages.ts";
 import { linkMessages } from "./link-messages.ts";
@@ -82,6 +83,7 @@ export default defineFacet((_host, self) => {
 		...attentionMessages.translations,
 		...coreMessages.translations,
 		...linkMessages.translations,
+		...deliveryMessages.translations,
 		...runMessages.translations,
 		...notifyMessages.translations,
 		...jobMessages.translations,
@@ -106,6 +108,7 @@ export default defineFacet((_host, self) => {
 			close: { label: messages.message("toolClose"), line: messages.message("toolCloseLine") },
 			tree: { label: messages.message("toolTree"), line: messages.message("toolTreeLine") },
 			peek: { label: messages.message("toolPeek"), line: messages.message("toolPeekLine") },
+			delivery: { label: deliveryMessages.message("title"), line: deliveryMessages.message("toolLine") },
 			prompt: { label: messages.message("toolPrompt"), line: messages.message("toolPromptLine") },
 			wait: { label: messages.message("toolWait"), line: messages.message("toolWaitLine") },
 			focus: { label: messages.message("toolFocus"), line: messages.message("toolFocusLine") },

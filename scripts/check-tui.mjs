@@ -8,9 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { releaseControl, takeControl } from "../control.ts";
+import { ownerDeliveries, ownerDelivery } from "../delivery.ts";
 import { herdr, herdrPrefix, herdrSnapshot } from "../herdr-cli.ts";
 import { changeLink } from "../link-store.ts";
-import { OPEN_TOOL, PEEK_TOOL, PROMPT_TOOL, RUN_TOOL, TREE_TOOL } from "../tool-names.ts";
+import { DELIVERY_TOOL, OPEN_TOOL, PEEK_TOOL, PROMPT_TOOL, RUN_TOOL, TREE_TOOL } from "../tool-names.ts";
 import { herdrTools } from "../tools.ts";
 
 const home = await mkdtemp(join(tmpdir(), "ha-"));
@@ -185,10 +186,36 @@ try {
 	await assert.rejects(prompt(), /manual control/);
 	assert.match(JSON.stringify(await invoke(PEEK_TOOL, { target })), /receipt-one/);
 	await releaseControl(p);
-	await prompt();
+	const taskId = "continue";
+	const job = { target, text: "second-turn", taskId, criteria: "receipt-two only" };
+	const delivery = (extra = {}) => invoke(DELIVERY_TOOL, { taskId, ...extra });
+	await invoke(PROMPT_TOOL, job);
 	await eventually(async () => (await screen()).includes("receipt-two"));
 	assert.ok(calls.some((text) => ["first-turn", "receipt-one", "second-turn"].every((s) => text.includes(s))));
-	console.log(kind, "isolated, continued");
+	assert.equal(
+		calls.some((text) => text.includes(job.criteria)),
+		false,
+	);
+	const first = await delivery();
+	assert.equal(first.phase, "sent");
+	await assert.rejects(invoke(DELIVERY_TOOL, { taskId }, 2), /unavailable/);
+	const { created } = first;
+	await delivery({ kind: "reported", note: "receipt-two", revision: 0, created });
+	const observed = await invoke(PEEK_TOOL, { target });
+	assert.match(observed.text, /receipt-two/);
+	await delivery({ kind: "evidence", note: "observed receipt-two", revision: 1, created });
+	const scope = { session, conversation: "1" };
+	await ownerDelivery({
+		...scope,
+		kind: "verified",
+		taskId,
+		created,
+		revision: 2,
+		note: "matched receipt-two against local SSE response and observed second turn context",
+	});
+	assert.equal((await delivery()).phase, "verified");
+	assert.equal((await ownerDeliveries(scope)).tasks[0].notes.length, 3);
+	console.log(kind, "isolated, continued, evidence and owner verification retained");
 	await herdr(["agent", "prompt", target, "/exit"]);
 	const foreground = async () => (await herdr(["pane", "process-info", "--pane", pane])).process_info;
 	await eventually(async () => {
@@ -209,7 +236,11 @@ try {
 	assert.equal(replacement?.terminal_id, terminal);
 	await assert.rejects(prompt(), /permission/);
 	await assert.rejects(invoke(PEEK_TOOL, { target }), /no unique/);
-	console.log(kind, "replacement refused");
+	await assert.rejects(delivery(), /unavailable/);
+	const archive = await ownerDeliveries(scope);
+	assert.equal(archive.live.length, 0);
+	assert.equal(archive.tasks[0].notes.at(-1).kind, "verified");
+	console.log(kind, "replacement refused, evidence retained");
 	const shell = "same";
 	const workers = Array.from({ length: 5 }, (_, i) => `session-${i}`);
 	const panes = await Promise.all(

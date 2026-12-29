@@ -22,7 +22,7 @@ export default defineFacet((host, self) => {
 	switchesTools(self, HerdrToolsKind, {
 		description:
 			"Herdr: persistent shells kept in Herdr panes (open, run, send, read, capture, list, close), and seeing and " +
-			"observing linked external agents (tree, peek, wait). Use prompt only when authorized, focus only on request. Use bash for short commands.",
+			"observing linked external agents (tree, peek, wait). Use prompt only when authorized, delivery to track assigned work, focus only on request. Use bash for short commands.",
 		names: HERDR_SWITCHES,
 		seed: "Herdr tools",
 	});

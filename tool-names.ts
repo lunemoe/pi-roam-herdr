@@ -34,6 +34,9 @@ export const PEEK_TOOL = agentTool(HerdrToolsKind.name, "peek");
 /** `zero__herdr__tools__prompt`: submit a prompt to an agent in Herdr. */
 export const PROMPT_TOOL = agentTool(HerdrToolsKind.name, "prompt");
 
+/** `zero__herdr__tools__delivery`: follow a tracked prompt and record delivery evidence. */
+export const DELIVERY_TOOL = agentTool(HerdrToolsKind.name, "delivery");
+
 /** `zero__herdr__tools__wait`: wait for an agent to reach a state. */
 export const WAIT_TOOL = agentTool(HerdrToolsKind.name, "wait");
 

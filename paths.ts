@@ -9,6 +9,9 @@ export const EVENTS_PATH = herdrPlugin.route("events");
 /** Owner-only association of a live terminal with a specific conversation. */
 export const LINK_PATH = herdrPlugin.route("link");
 
+/** Owner-only task history, assignment and review for one Pi conversation. */
+export const DELIVERY_PATH = herdrPlugin.route("delivery");
+
 /** `GET ?pane=<pane id>&lines=<n>&source=visible|recent&format=text|ansi`: a pane's screen text, read-only. */
 export const PANE_PATH = herdrPlugin.route("pane");
 

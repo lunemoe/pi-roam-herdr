@@ -21,7 +21,10 @@ import { storedHerdr } from "./compat.ts";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { controlUntil, releaseControl, takeControl, withCheckedPane } from "./control.ts";
 import { coreState, stopCore } from "./core-state.ts";
+
+import { ownerDeliveries, ownerDelivery, ownerScope } from "./delivery.ts";
 import { discardRun, validDiscard } from "./discard.ts";
+
 import { errorText, herdr, herdrSnapshot, sharedSnapshot } from "./herdr-cli.ts";
 import { freshPane, TAB_ID } from "./identity.ts";
 import { changeLink, readLinks } from "./link-store.ts";
@@ -46,6 +49,7 @@ import {
 	attachPath,
 	CONTROL_PATH,
 	CREATE_PATH,
+	DELIVERY_PATH,
 	DISCARD_PATH,
 	EVENTS_PATH,
 	FOCUS_PATH,
@@ -296,6 +300,30 @@ export default defineFacet((host, self) => {
 						} catch (error) {
 							const core = coreState();
 							if (core) return json({ ok: true, core, snapshot: {}, local: false, tuiError: errorText(error) });
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
+				[`GET ${DELIVERY_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						try {
+							const scope = ownerScope(request.query.get("session"), request.query.get("conversation"));
+							return json({ ok: true, ...(await ownerDeliveries(scope)) });
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
+				[`POST ${DELIVERY_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const data = await request.json(65536).catch(() => null);
+						if (!data || typeof data !== "object") return { kind: "error", status: 400 };
+						try {
+							await ownerDelivery(data as Record<string, unknown>);
+							return json({ ok: true });
+						} catch (error) {
 							return json({ ok: false, error: errorText(error) });
 						}
 					},

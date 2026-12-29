@@ -6,8 +6,8 @@ import { storedHerdr } from "./compat.ts";
 
 /**
  * The Herdr tools' switches, in the order Settings shows them: each the last part of its tool's name. The first seven
- * are the session's own persistent shells (Herdr panes this plugin opens and tags with the session's id); the last
- * five use the session’s own shells and authorized links, subject to the configured collaboration scope.
+ * are the session's own persistent shells (Herdr panes this plugin opens and tags with the session's id); the remaining tools
+ * use the session’s own shells and authorized links, subject to the configured collaboration scope.
  */
 export const HERDR_SWITCHES = [
 	"open",
@@ -20,6 +20,7 @@ export const HERDR_SWITCHES = [
 	"tree",
 	"peek",
 	"prompt",
+	"delivery",
 	"wait",
 	"focus",
 ] as const;

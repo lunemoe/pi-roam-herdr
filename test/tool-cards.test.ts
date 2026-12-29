@@ -10,6 +10,7 @@ import { CALL_LINES, callLine, herdrDetails, usedHerdr } from "../call-line.ts";
 import {
 	CAPTURE_TOOL,
 	CLOSE_TOOL,
+	DELIVERY_TOOL,
 	FOCUS_TOOL,
 	LIST_TOOL,
 	OPEN_TOOL,
@@ -58,7 +59,7 @@ it("wires subject and details for the linked shell tools", () => {
 		assert.ok(tool, `missing ${name}`);
 		assert.equal(tool.subject, undefined);
 	}
-	for (const name of [PEEK_TOOL, PROMPT_TOOL, WAIT_TOOL, FOCUS_TOOL]) {
+	for (const name of [PEEK_TOOL, PROMPT_TOOL, DELIVERY_TOOL, WAIT_TOOL, FOCUS_TOOL]) {
 		const tool = tools.find((each) => each.name === name);
 		assert.ok(tool, `missing ${name}`);
 		assert.equal(typeof tool.subject, "function");

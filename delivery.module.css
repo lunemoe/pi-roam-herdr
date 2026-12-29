@@ -1,0 +1,107 @@
+.section {
+	font-size: 12px;
+	line-height: 1.45;
+	padding: 4px 6px;
+	border-bottom: 1px solid var(--line);
+	overflow-wrap: anywhere;
+}
+.section .toggle {
+	width: 100%;
+	justify-content: space-between;
+	padding: 6px;
+	color: var(--sub);
+	font-weight: 600;
+}
+.stack,
+.card,
+.card label {
+	display: grid;
+	gap: 7px;
+	min-width: 0;
+	grid-template-columns: minmax(0, 1fr);
+}
+.stack {
+	padding: 4px 0 9px;
+}
+.stack small {
+	font-size: 11px;
+	color: var(--sub);
+}
+.stack output,
+.stack [data-phase="rejected"] {
+	color: var(--danger);
+}
+.stack [data-phase="blocked"],
+.stack [data-phase="uncertain"] {
+	color: var(--amber);
+	font-weight: 600;
+}
+.stack [data-phase="verified"] {
+	color: var(--green);
+	font-weight: 600;
+}
+.stack [data-phase="evidence"] {
+	color: var(--blue);
+}
+.card {
+	background: var(--paper);
+	border: 1px solid var(--line);
+	border-radius: 8px;
+	padding: 9px;
+}
+.row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 5px;
+	flex-wrap: wrap;
+}
+.task summary {
+	cursor: pointer;
+	padding: 6px;
+	border-radius: 6px;
+}
+.task summary:hover {
+	background: var(--soft);
+}
+.task summary div {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	margin: 3px 0;
+}
+.entry {
+	padding: 4px 0 4px 8px;
+	border-left: 2px solid var(--line);
+}
+.card p {
+	white-space: pre-wrap;
+	margin: 0;
+	max-height: 180px;
+	overflow: auto;
+	user-select: text;
+}
+.section .card textarea,
+.section .card select {
+	width: 100%;
+	border: 1px solid var(--line);
+	background: var(--base);
+	border-radius: 6px;
+	padding: 6px;
+	font: inherit;
+	color: inherit;
+	resize: vertical;
+	min-height: 30px;
+}
+.section .card button {
+	padding: 6px 8px;
+	min-height: 30px;
+}
+.section .card .primary {
+	color: var(--accent);
+	background: var(--herdr-tint);
+	font-weight: 600;
+}
+.section .card .primary:hover:enabled {
+	box-shadow: inset 0 0 0 1px var(--accent);
+}

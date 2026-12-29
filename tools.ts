@@ -34,6 +34,7 @@ import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { herdrDetails, herdrTarget, usedHerdr, usedHerdrTarget } from "./call-line.ts";
 import { HerdrToolsKind } from "./contract.ts";
 import { assertAgentWrite, controlUntil, releaseControl } from "./control.ts";
+import { deliveryGrant, dispatchDelivery, workerDelivery } from "./delivery.ts";
 import { discardRun } from "./discard.ts";
 import { errorText, herdr, herdrSnapshot, sharedSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
 import { freshPane } from "./identity.ts";
@@ -221,7 +222,7 @@ async function foregroundOf(paneId: string): Promise<{ readonly busy: boolean; r
 	}
 }
 
-/** The twelve tools for session `session`'s agents; `locationOf` places a shell, `localOf` checks machine identity. */
+/** The tools for session `session`'s agents; `locationOf` places a shell, `localOf` checks machine identity. */
 export function herdrTools(
 	session: string,
 	locationOf: LocationOf,
@@ -239,6 +240,7 @@ export function herdrTools(
 		treeTool(session),
 		peekTool(session),
 		promptTool(session),
+		deliveryTool(session),
 		waitTool(session),
 		focusTool(session),
 	] as unknown as readonly CodeModeTool[];
@@ -725,10 +727,24 @@ function promptTool(session: string): HarnessTool {
 			"its pane id from tree (or its unique live name). With wait: true it waits for the first matching state " +
 			"after submission (idle, done or blocked by default; `until` names one), up to timeout seconds. Refused " +
 			"with agent_blocked while the agent is already blocked: read its screen with peek first. Waiting does not " +
-			"prove background work finished. The target must be visible in this conversation's current scope. Answers { target, result }.",
+			"prove background work finished. The target must be visible in this conversation's current scope. Answers { target, result }. " +
+			"For tracked work on a named, explicitly prompt-authorized link, check the screen first, then give a fresh taskId and criteria. " +
+			"Only text is sent. Use delivery to track reports and evidence. If submission is uncertain inspect first, never resend blindly.",
 		parameters: obj({
 			target: described(str({ min: 1, max: 128 }), "The agent's live name or pane id (from tree)."),
 			text: described(str({ min: 1, max: 64 * 1024 }), "The prompt to submit."),
+			taskId: opt(
+				described(
+					str({ min: 1, max: 64 }),
+					"Unique task ID in this conversation (letters, digits, - and _). Tracked prompts allow 8192 characters.",
+				),
+			),
+			criteria: opt(
+				described(
+					str({ min: 1, max: 1024 }),
+					"Acceptance criteria for the owner's review. Stored locally with the prompt.",
+				),
+			),
 			wait: opt(described(bool(), "Wait for the agent to reach a state after submission (default false).")),
 			until: opt(
 				described(oneOf("idle", "working", "blocked", "done", "unknown"), "The state to wait for (implies wait)."),
@@ -736,7 +752,7 @@ function promptTool(session: string): HarnessTool {
 			timeout: opt(described(int({ min: 1, max: 600 }), "Seconds to wait when waiting (default 60).")),
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
-		execute: async ({ target, text, wait, until, timeout }, api) => {
+		execute: async ({ target, text, wait, until, timeout, taskId, criteria }, api) => {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
 			const conversation = typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "";
 			// Resolve against all visible names first. A read-only namesake must not redirect a prompt.
@@ -744,6 +760,21 @@ function promptTool(session: string): HarnessTool {
 			const pane = uniqueAgent(initial, target);
 			const waiting = wait === true || until !== undefined;
 			const ms = (timeout ?? 60) * 1000;
+			if (taskId !== undefined || criteria !== undefined) {
+				const grant = initial.links?.find((link) => link.terminal === pane.terminal_id);
+				if (!grant && process.env.PI_HERDR_SCOPE !== "all")
+					fail("tracked tasks require an explicit prompt permission");
+				const link = await deliveryGrant({ session, conversation }, pane.terminal_id, grant?.since);
+				const sent = await dispatchDelivery(
+					link,
+					pane.pane_id,
+					{ taskId, criteria, text },
+					"pi",
+					waiting ? { ms, until } : undefined,
+				);
+				const value = { target, taskId: sent.taskId, result: sent.result as JsonObject };
+				return answer(value, JSON.stringify(value), herdrTarget(sent.pane, target));
+			}
 			const started = await withAgentLock(
 				{ pane: pane.pane_id, terminal: pane.terminal_id },
 				"prompt",
@@ -778,6 +809,30 @@ function promptTool(session: string): HarnessTool {
 			const value =
 				typeof result === "object" && result !== null ? (result as JsonObject) : { value: result as JsonObject };
 			return answer({ target, result: value }, JSON.stringify(value), herdrTarget(started.pane, target));
+		},
+	});
+}
+
+function deliveryTool(session: string): HarnessTool {
+	return defineTool({
+		name: TOOL("delivery"),
+		subject: herdrSubject,
+		description:
+			"Read a tracked prompt's live agent status, submission and review phase by taskId. Requires the original conversation, grant and foreground agent. " +
+			"Idle/done never prove delivery. To record a blocker, an explicit completion claim (reported), or an artifact you inspected (evidence), include kind, note, created and revision from the latest read. " +
+			"Only owners can verify. Never approve dialogs. No screen text is fetched, use peek separately.",
+		parameters: obj({
+			taskId: str({ min: 1, max: 64 }),
+			kind: opt(oneOf("blocked", "reported", "evidence")),
+			note: opt(str({ min: 1, max: 2048 })),
+			created: opt(int({ min: 1 })),
+			revision: opt(int({ min: 0 })),
+		}),
+		structuredOutputSchema: ANSWER_SCHEMA,
+		execute: async (args, api) => {
+			const conversation = typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "";
+			const { pane, value } = await workerDelivery({ session, conversation }, args);
+			return answer(value, JSON.stringify(value), herdrTarget(pane, value.agent));
 		},
 	});
 }

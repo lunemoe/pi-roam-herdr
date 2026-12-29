@@ -79,7 +79,7 @@ function parseRequest(body: unknown): LinkRequest {
 }
 
 /** The owner-only directory for this Herdr target, shared by the server and every session worker. */
-async function linksDirectory(): Promise<string> {
+export async function linksDirectory(): Promise<string> {
 	const key = createHash("sha256").update(JSON.stringify(herdrPrefix())).digest("hex").slice(0, 24);
 	const dir = join(tmpdir(), `pi-herdr-links-${key}`);
 	try {

@@ -33,7 +33,7 @@ function privateDirectory(path: string): void {
 }
 
 /** The lock database: a regular file of ours with no group or other access, created without following a symlink. */
-function privateDatabase(path: string): void {
+export function privateDatabase(path: string): void {
 	try {
 		const fd = openSync(path, constants.O_CREAT | constants.O_RDWR | constants.O_NOFOLLOW, 0o600);
 		closeSync(fd);

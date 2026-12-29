@@ -12,6 +12,7 @@ import s from "./tool-cards.module.css";
 import {
 	CAPTURE_TOOL,
 	CLOSE_TOOL,
+	DELIVERY_TOOL,
 	FOCUS_TOOL,
 	LIST_TOOL,
 	OPEN_TOOL,
@@ -159,7 +160,7 @@ export function herdrToolCards(self: FacetSelf) {
 				: card,
 		);
 	}
-	for (const tool of [PEEK_TOOL, PROMPT_TOOL, WAIT_TOOL, FOCUS_TOOL, TREE_TOOL] as const) {
+	for (const tool of [PEEK_TOOL, PROMPT_TOOL, DELIVERY_TOOL, WAIT_TOOL, FOCUS_TOOL, TREE_TOOL] as const) {
 		const card = shared(tool);
 		toolCard(self, tool, {
 			...card,

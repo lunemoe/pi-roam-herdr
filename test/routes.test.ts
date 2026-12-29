@@ -16,6 +16,7 @@ import {
 	attachPath,
 	CONTROL_PATH,
 	CREATE_PATH,
+	DELIVERY_PATH,
 	DISCARD_PATH,
 	EVENTS_PATH,
 	FOCUS_PATH,
@@ -140,6 +141,12 @@ async function calls(): Promise<string[][]> {
 }
 
 const routes = [
+	{ method: "GET", path: `${DELIVERY_PATH}?session=example&conversation=1` },
+	{
+		method: "POST",
+		path: DELIVERY_PATH,
+		body: JSON.stringify({ session: "example", conversation: "1", kind: "verified", taskId: "missing" }),
+	},
 	{ method: "GET", path: STATE_PATH },
 	{ method: "POST", path: EVENTS_PATH },
 	{
@@ -175,7 +182,7 @@ it("admits only the owner on every route", async () => {
 		const response = await call(route.path, { method: route.method, body: route.body }, ownerToken);
 		assert.equal(response.status, 200, `owner ${route.method} ${route.path}`);
 		// The owner reaches the interrupt handler, but this pane has no matching live job.
-		assert.equal((await response.json()).ok, route.path !== INTERRUPT_PATH);
+		assert.equal((await response.json()).ok, route.path !== INTERRUPT_PATH && route.path !== DELIVERY_PATH);
 	}
 	assert.ok(!(await calls()).some((args) => args.includes("ctrl+c")));
 });

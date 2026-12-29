@@ -14,6 +14,7 @@ import type { CardArgs } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
 	CAPTURE_TOOL,
 	CLOSE_TOOL,
+	DELIVERY_TOOL,
 	FOCUS_TOOL,
 	LIST_TOOL,
 	OPEN_TOOL,
@@ -96,6 +97,7 @@ export const CALL_LINES = {
 	[TREE_TOOL]: () => "tree",
 	[PEEK_TOOL]: (args) => `peek ${targetOf(args)}`,
 	[PROMPT_TOOL]: (args) => `prompt ${targetOf(args)}${prefixed(": ", args.text)}`,
+	[DELIVERY_TOOL]: (args) => `delivery${prefixed(" ", args.taskId)}${prefixed(" · ", args.kind)}`,
 	[WAIT_TOOL]: (args) => `wait ${targetOf(args)}${prefixed(" → ", args.until)}`,
 	[FOCUS_TOOL]: (args) => `focus ${targetOf(args, "workspace")}`,
 } as const satisfies Record<string, LineOf>;
