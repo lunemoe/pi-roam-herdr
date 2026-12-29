@@ -26,6 +26,8 @@ jobs:
         run: npm ci --ignore-scripts --no-fund --no-audit
       - name: Check types, formatting and plugin package
         run: npm run check
+      - name: Check packaged documentation and local links
+        run: node scripts/check-docs.mjs
       - name: Run shell and unit tests
         run: npm test
       - name: Run browser page tests

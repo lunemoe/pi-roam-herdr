@@ -1,4 +1,4 @@
-// Run this function in Pi Roam Code Mode with the installed plugin. See CONTRIBUTING.md.
+// Run this function in Pi Roam Code Mode with the installed plugin. See AGENTS.md.
 // Only the two shells successfully opened here may be used or closed. Never log their terminal contents.
 async function liveCheck(tools) {
 	const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;

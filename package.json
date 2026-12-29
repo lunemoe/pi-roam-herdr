@@ -38,9 +38,10 @@
 		"plugin.json",
 		"tsconfig.json",
 		"README.md",
-		"CHANGELOG.md",
-		"LICENSE",
-		"SECURITY.md"
+		"AGENTS.md",
+		"ARCHITECTURE.md",
+		"docs/pi-roam-herdr-terminal.png",
+		"LICENSE"
 	],
 	"publishConfig": {
 		"access": "public",
