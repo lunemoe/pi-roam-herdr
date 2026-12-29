@@ -17,10 +17,11 @@ export type { HerdrAgent, HerdrPane, HerdrSnapshot, HerdrTab, HerdrWorkspace } f
 export class HerdrError extends Error {
 	readonly code: string;
 
-	constructor(code: string, message: string) {
+	constructor(code: string, message: string, options?: { readonly cause?: unknown }) {
 		super(message);
 		this.name = "HerdrError";
 		this.code = code;
+		if (options?.cause !== undefined) (this as { cause?: unknown }).cause = options.cause;
 	}
 }
 
@@ -170,6 +171,138 @@ export function shellNameOf(pane: HerdrPane): string | undefined {
 /** A short message of an error. */
 export function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+export type HerdrProblemKind = "offline" | "auth" | "permission";
+export type HerdrProblem = { readonly kind: HerdrProblemKind; readonly code: string; readonly diagnostic: string };
+
+const OFFLINE_CODES = new Set([
+	"server_not_running",
+	"herdr_not_running",
+	"offline",
+	"disconnected",
+	"socket_closed",
+	"connection_closed",
+	"connection_lost",
+	"connection_refused",
+	"connection_reset",
+	"connection_aborted",
+	"server_unreachable",
+	"econnrefused",
+	"econnreset",
+	"econnaborted",
+	"epipe",
+	"ehostunreach",
+	"enetunreach",
+	"enotconn",
+]);
+const AUTH_CODES = new Set([
+	"unauthorized",
+	"unauthenticated",
+	"auth_required",
+	"authentication_required",
+	"authentication_failed",
+	"auth_failed",
+	"invalid_token",
+	"token_expired",
+	"session_expired",
+	"not_signed_in",
+	"sign_in_required",
+	"not_authenticated",
+	"login_required",
+]);
+const PERMISSION_CODES = new Set([
+	"permission_denied",
+	"access_denied",
+	"forbidden",
+	"not_owner",
+	"not_authorized",
+	"owner_only",
+	"eacces",
+	"eperm",
+]);
+const AUTH_MESSAGE =
+	/\b(unauthori[sz]ed|unauthenticated|not authenticated|authentication (?:failed|required|needed)|auth(?:entication)? failed|sign[ -]?in (?:required|expired|failed)|login (?:required|expired|failed)|invalid (?:api |access |bearer )?token|token (?:expired|invalid|revoked)|requires authentication|ssh authentication failed|host key verification failed|too many authentication failures)\b|permission denied \(publickey/i;
+const PERMISSION_MESSAGE =
+	/\b(permission denied|operation not permitted|access denied|access is denied|forbidden|not authori[sz]ed|insufficient permissions?|owner only|eacces|eperm)\b/i;
+const OFFLINE_MESSAGE =
+	/no herdr server is (?:running|responding)|server_not_running|failed to connect to (?:the )?(?:running )?server|failed to connect to (?:remote )?herdr|herdr (?:server|service) (?:is )?(?:not running|stopped|unavailable)|connection (?:refused|reset|closed|aborted|lost|timed out)|broken pipe|socket hang up|timed out while connecting|not connected|disconnected\b|\bherdr .* timed out after \d+ ?ms\b/i;
+const EXEC_TIMEOUT = /\bherdr .* timed out after \d+ ?ms\b/i;
+
+function errorParts(error: unknown): { codes: string[]; messages: string[] } {
+	const codes: string[] = [];
+	const messages: string[] = [];
+	const seen = new Set<unknown>();
+	let current: unknown = error;
+	for (let depth = 0; depth < 8 && current !== null && current !== undefined; depth++) {
+		if (typeof current === "string") {
+			messages.push(current);
+			break;
+		}
+		if (typeof current !== "object") break;
+		if (seen.has(current)) break;
+		seen.add(current);
+		const item = current as { code?: unknown; message?: unknown; cause?: unknown };
+		if (typeof item.code === "string" && item.code !== "") codes.push(item.code);
+		if (typeof item.message === "string" && item.message !== "") messages.push(item.message);
+		current = item.cause;
+	}
+	return { codes, messages };
+}
+
+/** A diagnostic safe to show to agents and keep in conversation history: no credentials, home paths or sockets. */
+export function sanitizeHerdrDiagnostic(text: string): string {
+	let out = text.replace(/\p{Cc}+/gu, " ");
+	out = out.replace(/\b(https?|ssh|wss?|ftp):\/\/[^/\s:@]+(?::[^/\s@]*)?@/gi, "$1://<credentials>@");
+	out = out.replace(/\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 <redacted>");
+	out = out.replace(
+		/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|password|passwd|secret)\s*([:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi,
+		"$1$2<redacted>",
+	);
+	out = out.replace(/\b[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\b/g, "<user>@<host>");
+	out = out.replace(/(^|[\s"'(=,])((?:\/[^\s/:;,"'()]+)+\/herdr\.sock)\b/g, "$1<herdr-socket>");
+	out = out.replace(/\/(?:home|Users)\/[^/\s:;,"'()]+/g, "~");
+	out = out.replace(/\/(?:tmp|var\/folders)\/[^\s:;,"'()]+/g, "<tmp>");
+	out = out.replace(/\s+/g, " ").trim();
+	return out.length > 360 ? `${out.slice(0, 357)}...` : out;
+}
+
+/** Classifies a Herdr tool failure as an outage, an authentication failure or a permission refusal, or undefined. */
+export function herdrProblem(error: unknown): HerdrProblem | undefined {
+	const { codes, messages } = errorParts(error);
+	const text = messages.join(" | ");
+	const offlineCode = codes.find((code) => OFFLINE_CODES.has(code) || /^(?:connection|socket|network)_/.test(code));
+	const authCode = codes.find((code) => AUTH_CODES.has(code));
+	const permissionCode = codes.find((code) => PERMISSION_CODES.has(code));
+	let kind: HerdrProblemKind | undefined;
+	let code: string | undefined;
+	if (offlineCode !== undefined) [kind, code] = ["offline", offlineCode];
+	else if (authCode !== undefined) [kind, code] = ["auth", authCode];
+	else if (permissionCode !== undefined) [kind, code] = ["permission", permissionCode];
+	else if (AUTH_MESSAGE.test(text)) kind = "auth";
+	else if (PERMISSION_MESSAGE.test(text)) kind = "permission";
+	else if (OFFLINE_MESSAGE.test(text) || (codes.includes("timeout") && EXEC_TIMEOUT.test(text))) kind = "offline";
+	if (kind === undefined) return undefined;
+	const raw = [...new Set(messages.map((message) => message.trim()).filter(Boolean))].join(" | ");
+	const diagnostic = sanitizeHerdrDiagnostic(raw || codes.join(", ") || "unknown error");
+	return { kind, code: code ?? kind, diagnostic };
+}
+
+/** Maps a Herdr outage, authentication or permission error to an actionable tool error; ordinary errors stay as is. */
+export function mapHerdrToolError(error: unknown): unknown {
+	const problem = herdrProblem(error);
+	if (problem === undefined) return error;
+	const detail = `[${problem.code}] ${problem.diagnostic}`;
+	const message =
+		problem.kind === "offline"
+			? "herdr: Herdr is not running, stopped responding, or the connection was interrupted. This plugin does not start Herdr automatically: ask the user to start it in a terminal (run 'herdr'), then retry this call. Details: " +
+				detail
+			: problem.kind === "auth"
+				? "herdr: Herdr refused the request because authentication or sign-in failed or is missing. This plugin does not start Herdr or change credentials: ask the user to sign in or reconnect the configured Herdr target, then retry this call. Details: " +
+					detail
+				: "herdr: Herdr refused the request because permission was denied. Check that this user can access the Herdr service and its socket, or ask the owner to grant access, then retry this call. This plugin does not start Herdr automatically. Details: " +
+					detail;
+	return new HerdrError(problem.code, message, { cause: error });
 }
 
 // Read-only consumers may join the same in-flight snapshot. Writes always call herdrSnapshot directly.

@@ -31,6 +31,11 @@ export type PaneOwner = { readonly session: string; readonly shell: string };
 /** An error known to have happened before any text or key was sent to Herdr. */
 export class InputRejectedError extends Error {
 	readonly code = "input_not_sent";
+
+	constructor(message: string, options?: { readonly cause?: unknown }) {
+		super(message);
+		if (options?.cause !== undefined) (this as { cause?: unknown }).cause = options.cause;
+	}
 }
 
 export function isInputRejected(error: unknown): boolean {
@@ -45,7 +50,7 @@ export function isInputRejected(error: unknown): boolean {
 const rejected = (error: unknown): InputRejectedError => {
 	if (error instanceof InputRejectedError) return error;
 	const last = error instanceof Error ? error.message : String(error);
-	return new InputRejectedError(last);
+	return new InputRejectedError(last, { cause: error });
 };
 
 function checkOwner(pane: { tokens?: Readonly<Record<string, string>> }, owner: PaneOwner | undefined): void {

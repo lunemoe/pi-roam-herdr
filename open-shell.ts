@@ -16,8 +16,10 @@ import { isShellName, nextShellName } from "./shell.ts";
 import { withShellOpenLock } from "./shell-open-lock.ts";
 
 const openSerial = serialByKey();
-function fail(message: string): never {
-	throw new Error(`herdr: ${message}`);
+function fail(message: string, cause?: unknown): never {
+	const error = new Error(`herdr: ${message}`);
+	if (cause !== undefined) (error as { cause?: unknown }).cause = cause;
+	throw error;
 }
 /** Both the agent tool and the owner UI use the same Herdr metadata and naming rules. */
 export function openShell(
@@ -82,7 +84,7 @@ export function openShell(
 			} catch (error) {
 				// A lost reply can mean metadata was applied. Never close a pane on an ambiguous failure.
 				// The owner can inspect the new tab before retrying.
-				fail(`could not confirm tags for ${paneId}. Inspect the pane before retrying. ${errorText(error)}`);
+				fail(`could not confirm tags for ${paneId}. Inspect the pane before retrying. ${errorText(error)}`, error);
 			}
 			return {
 				value: { shell, pane: paneId, workspace, tab: tab ?? "", cwd: folder },

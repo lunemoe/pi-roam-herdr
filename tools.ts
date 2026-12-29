@@ -36,7 +36,17 @@ import { HerdrToolsKind } from "./contract.ts";
 import { assertAgentWrite, controlUntil, releaseControl } from "./control.ts";
 import { deliveryGrant, dispatchDelivery, workerDelivery } from "./delivery.ts";
 import { discardRun } from "./discard.ts";
-import { errorText, herdr, herdrSnapshot, sharedSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
+import {
+	errorText,
+	herdr,
+	herdrProblem,
+	herdrSnapshot,
+	mapHerdrToolError,
+	sharedSnapshot,
+	shellNameOf,
+	shellsOf,
+	TOKEN_SHELL,
+} from "./herdr-cli.ts";
 import { freshPane } from "./identity.ts";
 import { jobProgress } from "./job-progress.ts";
 import { openShell } from "./open-shell.ts";
@@ -218,8 +228,23 @@ async function foregroundOf(paneId: string): Promise<{ readonly busy: boolean; r
 			names: processes.map((p) => p.name ?? p.cmdline ?? "?"),
 		};
 	} catch (err) {
+		if (herdrProblem(err) !== undefined) throw err;
 		fail(`cannot confirm the foreground shell: ${errorText(err)}`);
 	}
+}
+
+/** One tool boundary for Herdr outages, authentication and permission failures; ordinary failures pass through. */
+function withHerdrErrors(tool: CodeModeTool): CodeModeTool {
+	const execute = (tool as unknown as { execute?: (...args: unknown[]) => unknown }).execute;
+	if (typeof execute !== "function") return tool;
+	const mapped = async (...args: unknown[]) => {
+		try {
+			return await execute.apply(tool, args);
+		} catch (error) {
+			throw mapHerdrToolError(error);
+		}
+	};
+	return { ...(tool as unknown as object), execute: mapped } as unknown as CodeModeTool;
 }
 
 /** The tools for session `session`'s agents; `locationOf` places a shell, `localOf` checks machine identity. */
@@ -229,21 +254,23 @@ export function herdrTools(
 	completion?: Completion,
 	localOf?: LocalMachineOf,
 ): readonly CodeModeTool[] {
-	return [
-		openTool(session, locationOf, localOf),
-		runTool(session, completion),
-		sendTool(session),
-		readTool(session),
-		captureTool(session),
-		listTool(session),
-		closeTool(session),
-		treeTool(session),
-		peekTool(session),
-		promptTool(session),
-		deliveryTool(session),
-		waitTool(session),
-		focusTool(session),
-	] as unknown as readonly CodeModeTool[];
+	return (
+		[
+			openTool(session, locationOf, localOf),
+			runTool(session, completion),
+			sendTool(session),
+			readTool(session),
+			captureTool(session),
+			listTool(session),
+			closeTool(session),
+			treeTool(session),
+			peekTool(session),
+			promptTool(session),
+			deliveryTool(session),
+			waitTool(session),
+			focusTool(session),
+		] as unknown as readonly CodeModeTool[]
+	).map(withHerdrErrors);
 }
 
 /** `open`: a new persistent shell in a Herdr workspace of its own, tagged with this session's id. */

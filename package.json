@@ -52,6 +52,7 @@
 		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
 		"test": "node scripts/test.mjs",
 		"test:tui-events": "node scripts/check-tui-events.mjs",
+		"test:tool-offline": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-tool-offline.mjs",
 		"test:tui": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-tui.mjs",
 		"test:page": "node scripts/test.mjs --page"
 	},
