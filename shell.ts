@@ -82,18 +82,23 @@ export function shellRow(pane: HerdrPane, lastRun?: ShellRunSummary): ShellRow {
 /** ANSI escape sequences (CSI and OSC) stripped from terminal text a tool answers. */
 export function stripAnsi(text: string): string {
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: matching terminal escape sequences is the point
-	return text.replace(/\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, "");
+	return text.replace(/\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b\r\n]*(?:\u0007|\u001b\\)/g, "");
 }
 
 /**
- * What `now` has after `prev`: the largest overlap where a suffix of `prev` is a prefix of `now`, and the rest. With
- * nothing in common (the screen was rewritten), all of `now`.
+ * Return text after the previous screen, allowing for a wider scrollback window or lines scrolling off the top.
+ * With nothing in common (the screen was rewritten), return all of `now`.
  */
 export function deltaSince(prev: string, now: string): string {
 	if (prev === "") return now;
 	if (now === prev) return "";
 	if (now.startsWith(prev)) return now.slice(prev.length);
 	if (!now) return "";
+	// A larger `lines` request can prepend older rows. Match the previous screen at a row boundary.
+	if (now.length > prev.length && prev.includes("\n")) {
+		const start = now.indexOf(`\n${prev}`);
+		if (start !== -1) return now.slice(start + 1 + prev.length);
+	}
 	// Prefix function for the new screen. Match the old tail in linear time, even for repeated lines.
 	const n = Math.min(prev.length, now.length);
 	const prefix = new Uint32Array(n);
@@ -107,10 +112,13 @@ export function deltaSince(prev: string, now: string): string {
 	return now.slice(overlap);
 }
 
-/** Keeps the last `max` characters of `text`; `skipped` counts those left out. */
+/** Keep at most `max` UTF-16 units without splitting a surrogate pair. Count skipped units in the same way. */
 export function truncateTail(text: string, max: number): { readonly text: string; readonly skipped: number } {
 	if (text.length <= max) return { text, skipped: 0 };
-	return { text: text.slice(text.length - max), skipped: text.length - max };
+	let skipped = text.length - max;
+	const first = text.charCodeAt(skipped);
+	if (first >= 0xdc00 && first <= 0xdfff) skipped++;
+	return { text: text.slice(skipped), skipped };
 }
 
 function paneOf(snapshot: HerdrSnapshot, paneId: string): HerdrPane | undefined {

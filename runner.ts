@@ -75,13 +75,16 @@ async function status(dir: string) {
 }
 
 /** Bash may skip the trailing printf on SIGINT. The group above holds its output descriptor
- * until completion. Require the same shell to have restored both terminal streams before reuse. */
+ * until completion. Require the same shell to have restored its interactive streams before reuse. */
 async function returnedToTerminal(dir: string) {
 	if (process.platform !== "linux") return false;
 	const pid = (await optional(join(dir, "started"))).trim();
 	if (!/^\d+$/.test(pid)) return false;
 	const streams = await Promise.all([0, 1, 2].map((fd) => readlink(`/proc/${pid}/fd/${fd}`).catch(() => "")));
-	return streams[0].startsWith("/dev/pts/") && streams.every((path) => path === streams[0]);
+	const [stdin, stdout, stderr] = streams;
+	if (!stdin.startsWith("/dev/pts/") || stdout !== stdin) return false;
+	// At an interactive prompt ble.sh redirects stderr to its per-shell file. During a run it points at output.
+	return stderr === stdin || stderr.endsWith(`/blesh/${pid}.stderr`);
 }
 
 async function readOutput(dir: string) {

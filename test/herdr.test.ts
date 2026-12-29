@@ -51,6 +51,26 @@ it("answers only what is new since the last read, also when the screen scrolled"
 	assert.equal(deltaSince("old screen", "completely different"), "completely different");
 });
 
+it("does not replay older rows when a read widens its scrollback window", () => {
+	const previous = "sample-34\nsample-35\n$\n";
+	const wider = `sample-33\n${previous}`;
+	assert.equal(deltaSince(previous, wider), "");
+	assert.equal(deltaSince(previous, `${wider}delta-test\n`), "delta-test\n");
+	assert.equal(deltaSince(previous, `other-${previous}`), `other-${previous}`);
+});
+
+it("keeps visible text between OSC hyperlinks terminated by ST or BEL", () => {
+	for (const end of ["\u001b\\", "\u0007"]) {
+		const link = `\u001b]8;;https://example.org${end}链接\u001b]8;;${end}`;
+		assert.equal(stripAnsi(`before${link} and ${link}after`), "before链接 and 链接after");
+	}
+});
+
+it("keeps whole Unicode code points at the output limit and counts omitted UTF-16 units", () => {
+	assert.deepEqual(truncateTail("🧪!", 2), { text: "!", skipped: 2 });
+	assert.deepEqual(truncateTail("a🧪", 2), { text: "🧪", skipped: 1 });
+});
+
 it("strips ANSI escapes and truncates to the tail with a count", () => {
 	assert.equal(stripAnsi("\u001b[31mred\u001b[0m and \u001b]0;title\u0007plain"), "red and plain");
 	assert.deepEqual(truncateTail("abcdef", 10), { text: "abcdef", skipped: 0 });

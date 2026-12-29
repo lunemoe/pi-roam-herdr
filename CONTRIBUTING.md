@@ -24,7 +24,14 @@ Use a new disposable named shell in the current Pi session for live checks. Keep
 2. Open its tool card, inspect the matching run ID and follow the link back to the originating conversation. Cancel any quote review before inserting text.
 3. Take manual control. Check that `run` with a preview ID still reads the result and a new command is refused. Return control.
 4. With two disposable shells, switch the monitor, reconnect both screens and verify that only the primary accepts input.
-5. Close the disposable shells through the plugin and remove any layouts created for the check. Exclude shell output and private files from screenshots and reports.
+5. In a disposable local Bash shell, check the installed tools against the live server using the steps below. Close the disposable shells through the plugin and remove any layouts created for the check. Exclude shell output and private files from screenshots and reports.
+
+### Live shell checks
+
+- Use `run` with `printf 'before\033]8;;https://example.org\033\\链接\033]8;;\033\\after\n'`. Check that the result, its `preview` and the quote review all show `before链接after`. Cancel the review.
+- Run `node -e 'process.stdout.write("🧪".repeat(32000)+"!")'`. Check `output.isWellFormed()`, length 63,999 and `skipped === 2` on the full result.
+- Use `send` with `printf 'sample-%02d\n' {1..35}` and Enter. Once the prompt settles, `read` 200, 10 and 200 lines in sequence. The last two reads should both have `new === false`.
+- Run `echo before; /usr/bin/sleep 45` with a one-second timeout. The explicit path avoids shell functions that defer interrupts. Check that `preview` still works and a new command is refused. Send `ctrl+c`, wait for the prompt, then collect with `run` and no command. Verify the same `runId`, `interrupted === true` and a successful subsequent `run`. On Linux with ble.sh, also check recovery when Bash skips writing the exit status.
 
 ## Pull requests
 

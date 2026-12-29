@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- Recover an interrupted `run` on Linux when Bash returns to a ble.sh prompt without writing its exit status.
+- Keep visible terminal hyperlink labels in command output and previews. Avoid splitting surrogate pairs at the 64,000-unit output limit.
+- Avoid repeating old output when `read` switches back to a larger scrollback window containing the previous screen.
+
 ## [0.7.0]
 
 ### Added
