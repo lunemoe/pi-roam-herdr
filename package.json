@@ -1,12 +1,16 @@
 {
 	"name": "pi-roam-herdr",
 	"version": "0.8.0",
-	"description": "See and drive Herdr workspaces, panes and agents from Pi Roam, and keep persistent shells in Herdr panes.",
+	"description": "Pi Roam terminal plugin for Herdr. Share persistent shells with coding agents, monitor builds across sessions and take manual control.",
 	"keywords": [
 		"pi-roam-plugin",
 		"pi-roam",
 		"herdr",
-		"terminal"
+		"terminal",
+		"coding-agents",
+		"persistent-shell",
+		"terminal-multiplexer",
+		"ai-coding"
 	],
 	"license": "MIT",
 	"type": "module",
