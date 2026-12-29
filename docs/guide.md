@@ -41,7 +41,7 @@ Only enable prompts when you intend to let this conversation direct the named ag
 
 ### Observe Herdr Core experimentally
 
-The **Core** section in the switcher uses the selected `hc` context independently of the TUI. It checks `hc server status --json` before initial connection and retries. `hc ls --json` provides a bounded list of terminal addresses and reported states. `hc events --json` signals a refresh. Remote addresses retain their machine prefix. TUI tools continue to use `herdr`. A Core state alone cannot prove that a job succeeded. This integration has been tested with simulated CLI responses.
+The **Core** section in the switcher uses the selected `hc` context independently of the TUI. It checks `hc server status --json` before initial connection and retries. `hc ls --json` provides a bounded list of terminal addresses and reported states. `hc events --json` signals a refresh. Remote addresses retain their machine prefix. TUI tools continue to use `herdr`. A Core state alone cannot prove that a job succeeded. An isolated Linux check with Core 0.1.23 covers creation, exit, service loss and recovery. Even a status check can auto-start that CLI's server. When the socket path is known, the observer skips missing sockets. See [security](../SECURITY.md) for limits.
 
 ## Terminal controls
 

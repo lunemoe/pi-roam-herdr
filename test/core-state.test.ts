@@ -1,6 +1,8 @@
 // A fake hc stands in for Herdr Core. No server, terminal output, prompt or remote machine is touched.
 import assert from "node:assert/strict";
+import { once } from "node:events";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, afterEach, before, it } from "node:test";
@@ -11,6 +13,8 @@ let dir: string;
 let hc: string;
 let log: string;
 const previous = process.env.PI_HERDR_CORE_BIN;
+const previousSocket = process.env.HC_SOCKET;
+const socket = createServer((connection) => connection.end());
 
 const fake = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -65,6 +69,9 @@ if (args === "server status --json") {
 
 before(async () => {
 	dir = await mkdtemp(join(tmpdir(), "herdr-core-observer-"));
+	process.env.HC_SOCKET = join(dir, "hc.sock");
+	socket.listen(process.env.HC_SOCKET);
+	await once(socket, "listening");
 	hc = join(dir, "hc");
 	log = join(dir, "calls.log");
 	await writeFile(hc, fake);
@@ -72,6 +79,9 @@ before(async () => {
 });
 after(async () => {
 	stopCore();
+	socket.close();
+	if (previousSocket === undefined) delete process.env.HC_SOCKET;
+	else process.env.HC_SOCKET = previousSocket;
 	await rm(dir, { recursive: true, force: true });
 });
 afterEach(async () => {
@@ -231,6 +241,18 @@ it("keeps stale data during retries and reconnects with fresh list and subscript
 		(await calls()).filter((line) => line === "UNEXPECTED null" || line.includes("read") || line.includes("send")),
 		[],
 	);
+});
+
+it("does not invoke an auto-starting CLI when its socket disappears", async () => {
+	await configure();
+	const previous = process.env.HC_SOCKET;
+	try {
+		process.env.HC_SOCKET = join(dir, "absent.sock");
+		assert.equal(coreState()?.phase, "unavailable");
+		assert.deepEqual(await calls(), []);
+	} finally {
+		process.env.HC_SOCKET = previous;
+	}
 });
 
 it("reports a stopped Core without trying another command, then resumes on a later GET", async () => {

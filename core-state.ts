@@ -2,6 +2,8 @@
 // The observer never shares a pane: it validates Core status first, lists only safe metadata, and uses events merely
 // as a coalesced refresh hint. Raw CLI records, command text and diagnostics never enter the page snapshot.
 import { type ChildProcess, spawn } from "node:child_process";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import type { CoreSnapshot } from "./core-model.ts";
 import { coreList, isCoreSnapshot } from "./core-model.ts";
 
@@ -142,6 +144,25 @@ function fail(phase: Phase, retry: boolean): void {
 	}
 }
 
+// hc 0.1.23 can auto-start a Linux Core even for server status. Check the selected
+// socket before *each* spawn, including reconnects. The CLI can still race a shutdown.
+function coreSocketPresent(): boolean {
+	const explicit = process.env.HC_SOCKET;
+	const runtime = process.env.XDG_RUNTIME_DIR;
+	const session = process.env.HC_SESSION || "default";
+	const path =
+		explicit ||
+		(process.platform === "linux" && runtime && !process.env.HC_RUNTIME
+			? join(runtime, "herdr-core", `${session}.sock`)
+			: undefined);
+	if (!path) return true;
+	try {
+		return lstatSync(path).isSocket();
+	} catch {
+		return false;
+	}
+}
+
 /** Run one bounded child. `done` is called only for this generation's live, non-timed-out child. */
 function run(
 	args: string[],
@@ -151,6 +172,10 @@ function run(
 ): Child | undefined {
 	const binary = process.env.PI_HERDR_CORE_BIN?.trim();
 	if (!active || !binary) return;
+	if (!coreSocketPresent()) {
+		fail("unavailable", false);
+		return;
+	}
 	const id = generation;
 	let child: ChildProcess;
 	try {
@@ -232,8 +257,17 @@ function scheduleEvents(id: number): void {
 			try {
 				const message: unknown = JSON.parse(line.toString("utf8"));
 				if (message !== null && typeof message === "object") {
-					const kind = message as { type?: unknown; method?: unknown; event?: unknown };
-					const heartbeat = kind.type === "heartbeat" || kind.method === "heartbeat" || kind.event === "heartbeat";
+					const kind = message as {
+						type?: unknown;
+						method?: unknown;
+						event?: unknown;
+						params?: { type?: unknown };
+					};
+					const heartbeat =
+						kind.type === "heartbeat" ||
+						kind.method === "heartbeat" ||
+						kind.event === "heartbeat" ||
+						(kind.method === "event" && kind.params?.type === "heartbeat");
 					if (!heartbeat) hint = true;
 					backoff = BACKOFF_MIN;
 					// Any well-formed notification renews the watchdog. Reconnecting first checks Core status.
@@ -278,6 +312,7 @@ function list(): void {
 				if (!parsed) return fail("invalid", true);
 				publish("ready", parsed.terminals, parsed.truncated);
 				if (!eventJob) scheduleEvents(id);
+				if (!active || id !== generation) return;
 				listTimer = wait(relistPending ? 200 : RELIST, list);
 				relistPending = false;
 				return;

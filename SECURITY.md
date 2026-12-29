@@ -18,7 +18,7 @@ By default, agents share tagged shells in their Pi session. External terminals r
 
 Up to 256 links per Herdr target are stored in a private temporary directory. Each contains session, conversation, terminal and agent identifiers, grant time and, for prompt access, a PID. Expired grants are ignored after 24 hours and may stay on disk until the next update. Handled reminders use a separate personal Pi preference with up to 256 terminal, run and time keys.
 
-`PI_HERDR_CORE_BIN` enables an optional CLI observer for the owner. Only use a trusted executable. Addresses can include machine names. Screen contents, command lines and raw events stay out of the Core view. The observer checks server status before connecting and never explicitly starts Core. If Core stops between the status check and a read, the CLI itself may wake it.
+`PI_HERDR_CORE_BIN` enables an optional CLI observer for the owner. Only use a trusted executable. Addresses can include machine names. Screen contents, command lines and raw events stay out of the Core view. Core 0.1.23 on Linux can auto-start even on a status query. Before launching the CLI, the observer checks an explicit `HC_SOCKET` or the Linux socket under `XDG_RUNTIME_DIR/herdr-core` for the selected `HC_SESSION` when no custom runtime is set. Missing sockets skip the CLI. An unknown socket location, a stale socket, or a shutdown during a call can still let the CLI wake Core. Leave observation disabled when this would be unacceptable.
 
 ## Command output and temporary state
 

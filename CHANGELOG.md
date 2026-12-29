@@ -2,6 +2,7 @@
 
 ### Changed
 
+- Skip Core CLI calls when the selected socket is known to be missing. Even a status request can start Core on Linux.
 - Check the foreground process before reading replies through a prompt grant. A replacement agent using the same name cannot inherit that grant.
 
 - Restrict collaboration tools to session shells and owner-approved conversation links by default. `PI_HERDR_SCOPE=all` restores previous broad access.

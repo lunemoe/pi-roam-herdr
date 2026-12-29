@@ -24,6 +24,10 @@ On Linux with Herdr 0.9.5, Codex 0.180.0 or Claude Code 2.1.352 and Bash on PATH
 
 Each script starts a disposable named server with a temporary home and no inherited credentials. The real client uses a loopback model fixture. The test verifies that an existing turn reaches the next request, read-only links and manual takeover block input, a replacement cannot inherit prompt access, and five plugin tool instances with distinct session IDs can use the same shell name concurrently. It does not test a hosted model or five independent Pi servers.
 
+## Isolated Core check
+
+Run `node scripts/check-core.mjs` on Linux with Core 0.1.23 on PATH, or pass the CLI name as the first argument. This starts and stops only a disposable Core with separate home, XDG directories, session and socket. It checks offline observation, event-driven creation and exit before the polling interval, service loss, a launch while disconnected and subscription recovery.
+
 ## Checking an installed plugin
 
 Use a new disposable named shell in the current Pi session for live checks. Keep existing terminals and drafts untouched. After applying the plugin, reload a signed-in page and check for page activation errors as well as server and worker errors.
