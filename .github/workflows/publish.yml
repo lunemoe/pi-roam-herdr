@@ -67,8 +67,17 @@ jobs:
           npm pack --ignore-scripts --silent
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "$RUNNER_TEMP"
           cmp "$file" "$RUNNER_TEMP/$file"
-          echo "integrity=sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" >> "$GITHUB_OUTPUT"
-          npm publish "$file" --dry-run --ignore-scripts --access public
+          integrity="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
+          echo "integrity=$integrity" >> "$GITHUB_OUTPUT"
+          # npm publish --dry-run rejects an existing version, even when its tarball matches.
+          status=$(curl --silent --show-error --output "$RUNNER_TEMP/preflight.json" \
+            --connect-timeout 5 --max-time 12 --write-out '%{http_code}' \
+            "https://registry.npmjs.org/pi-roam-herdr/${TAG#v}")
+          case "$status" in
+            200) test "$(jq -r '.dist.integrity' "$RUNNER_TEMP/preflight.json")" = "$integrity" ;;
+            404) npm publish "$file" --dry-run --ignore-scripts --access public ;;
+            *) echo "::error::Registry returned HTTP $status during preflight."; exit 1 ;;
+          esac
 
   publish:
     needs: verify
