@@ -16,6 +16,14 @@ npm run test:page
 
 Set `CHROMIUM_BIN` if Chrome or Chromium is not found automatically. The page tests use an isolated plugin copy, a temporary Pi Roam server, a fake Herdr CLI, and simulated terminal output; they never touch a running Herdr session.
 
+## Isolated TUI checks
+
+On Linux with Herdr 0.9.5, Codex 0.180.0 or Claude Code 2.1.352 and Bash on PATH, run the corresponding check.
+    npm run test:tui -- codex
+    npm run test:tui -- claude
+
+Each script starts a disposable named server with a temporary home and no inherited credentials. The real client uses a loopback model fixture. The test verifies that an existing turn reaches the next request, read-only links and manual takeover block input, a replacement cannot inherit prompt access, and five plugin tool instances with distinct session IDs can use the same shell name concurrently. It does not test a hosted model or five independent Pi servers.
+
 ## Checking an installed plugin
 
 Use a new disposable named shell in the current Pi session for live checks. Keep existing terminals and drafts untouched. After applying the plugin, reload a signed-in page and check for page activation errors as well as server and worker errors.

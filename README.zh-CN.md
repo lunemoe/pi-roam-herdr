@@ -2,7 +2,7 @@
 
 **`pi-roam-herdr` 通过 [Pi Roam](https://github.com/earendil-works/pi/tree/main/apps/roam) 的原生插件接口，把 [Herdr](https://herdr.dev) 终端接入会话、项目和 Agent 工作流。** 从对话里的工具卡片打开出错的命令，点击日志中的文件和行号跳到 Pi Files，再把相关日志带回原来的对话。
 
-[English](README.md) · [使用指南](docs/guide.md) · [版本下载](https://github.com/lunemoe/pi-roam-herdr/releases) · [npm](https://www.npmjs.com/package/pi-roam-herdr)
+[English](README.md) · [已有对话与 Core 分工](docs/tui-core.zh-CN.md) · [使用指南](docs/guide.md) · [版本下载](https://github.com/lunemoe/pi-roam-herdr/releases) · [npm](https://www.npmjs.com/package/pi-roam-herdr)
 
 ## Herdr 如何融入 Pi Roam
 

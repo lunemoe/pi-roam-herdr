@@ -702,7 +702,7 @@ function promptTool(session: string): HarnessTool {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
 			const conversation = typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "";
 			// Resolve against all visible names first. A read-only namesake must not redirect a prompt.
-			const initial = await scopedSnapshot(await herdrSnapshot(), session, conversation, "tree");
+			const initial = await scopedSnapshot(await herdrSnapshot(), session, conversation, "resolvePrompt");
 			const pane = uniqueAgent(initial, target);
 			const waiting = wait === true || until !== undefined;
 			const ms = (timeout ?? 60) * 1000;
@@ -719,7 +719,13 @@ function promptTool(session: string): HarnessTool {
 						pane.terminal_id,
 					);
 					const same = freshPane(fresh, pane.pane_id, pane.terminal_id ?? "");
-					if (!same || uniqueAgent(fresh, target).terminal_id !== pane.terminal_id)
+					const grant = initial.links?.find((link) => link.terminal === pane.terminal_id);
+					const current = fresh.links?.find((link) => link.terminal === pane.terminal_id);
+					if (
+						!same ||
+						grant?.since !== current?.since ||
+						uniqueAgent(fresh, target).terminal_id !== pane.terminal_id
+					)
 						fail(`stale pane or prompt permission unavailable: ${pane.pane_id}`);
 					await agentWrite(same, "prompt");
 					const args = ["agent", "prompt", same.pane_id, text];

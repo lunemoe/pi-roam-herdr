@@ -208,11 +208,22 @@ it("ignores links supplied by the snapshot and enforces focus, prompt and foregr
 	assert.equal(await promptLinkApproved(link!, snapshot.panes![1]!), true);
 	await writeFile(pidFile, "201\n");
 	assert.equal(await promptLinkApproved(link!, snapshot.panes![1]!), false);
+	for (const action of ["tree", "peek", "wait"] as const) {
+		const restricted = await scopedSnapshot(snapshot, "session:test", "conv-1", action);
+		assert.deepEqual(
+			restricted.panes?.map((p) => p.pane_id),
+			["w1:p1"],
+		);
+		assert.deepEqual(restricted.links ?? [], []);
+	}
 	const denied = await scopedSnapshot(snapshot, "session:test", "conv-1", "prompt");
 	assert.deepEqual(
 		denied.panes?.map((pane) => pane.pane_id),
 		["w1:p1"],
 	);
+	// A separately approved read-only terminal link does not require a single foreground process.
+	await changeLink(linkedRequest);
+	await writeFile(pidFile, "invalid");
 	const waited = await scopedSnapshot(snapshot, "session:test", "conv-1", "wait");
 	assert.deepEqual(
 		waited.panes?.map((pane) => pane.pane_id),

@@ -2,6 +2,8 @@
 
 ### Changed
 
+- Check the foreground process before reading replies through a prompt grant. A replacement agent using the same name cannot inherit that grant.
+
 - Restrict collaboration tools to session shells and owner-approved conversation links by default. `PI_HERDR_SCOPE=all` restores previous broad access.
 - Collect pending commands by exact run ID. Refuse stale requests and prevent new commands from silently replacing uncollected results.
 - Coordinate owner input, takeover and agent writes across processes. Verify machine identity before resolving project-relative paths.

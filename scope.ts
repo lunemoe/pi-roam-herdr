@@ -7,7 +7,7 @@ import { promptLinkApproved, readLinks } from "./link-store.ts";
 import { linkedPane } from "./navigation.ts";
 import type { HerdrPane, HerdrSnapshot, HerdrTab, HerdrWorkspace, TerminalLink } from "./types.ts";
 
-export type ScopeAction = "tree" | "peek" | "prompt" | "wait" | "focus";
+export type ScopeAction = "resolvePrompt" | "tree" | "peek" | "prompt" | "wait" | "focus";
 
 const STATUS_PRIORITY = ["blocked", "working", "idle", "done", "unknown"] as const;
 
@@ -145,8 +145,11 @@ export async function scopedSnapshot(
 			if (action === "prompt") {
 				if (promptTerminal && link.terminal !== promptTerminal) continue;
 				if (link.prompt !== true || !link.agent || !link.name) continue;
-				if (!(await promptLinkApproved(link, pane))) continue;
 			}
+			// A prompt grant is for one foreground agent, including access to its responses. Do not
+			// let a same-name replacement inherit peek/wait/tree. resolvePrompt is internal only:
+			// resolve names before filtering permissions so a denied namesake cannot redirect input.
+			if (action !== "resolvePrompt" && link.prompt && !(await promptLinkApproved(link, pane))) continue;
 			panes.set(pane.pane_id, pane);
 			links.push(link);
 		}
