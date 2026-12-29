@@ -2,9 +2,9 @@
 
 `zero.herdr` adds an interactive Herdr panel to Pi Roam sessions and gives agents persistent, named shells. The panel and the Herdr client share the same running terminals. Herdr owns the processes, terminal sizes and workspace layout.
 
-在 Pi Roam 的命令面板中搜索 **打开 Herdr**，也可以从 Agent 的 shell 工具卡片跳到对应终端。打开后优先显示当前会话的 shell。点终端直接输入，或在下方编辑，按 Shift+Enter 换行。点击输入框旁的 ↵ 可以切换发送时是否追加回车。手机上点顶部名称切换窗格。网页操作需要 Pi 所有者权限。
+在 Pi Roam 对话输入框下方点终端图标，Herdr 首次默认在右侧打开。用 **＋ → 新建会话 Shell** 创建一个你和当前会话的 Agent 都能按名字使用的终端。点琥珀色计数跳到等待输入的 Agent，再点返回箭头回到原窗格。选中报错后点 **引用选中内容**，确认后才会插入对话草稿。网页操作仅限 Pi 所有者。
 
-![Herdr in Pi Roam with the session shell selected and an agent waiting for input](docs/desktop.png)
+<img src="docs/right.png" width="364" alt="Right-side Herdr panel with a quick switch to a waiting agent"> <img src="docs/quote.png" width="364" alt="Review terminal output before inserting it into the Pi conversation draft">
 
 ## Install
 
@@ -28,20 +28,27 @@ For a checkout already registered as a local plugin source, run `npm ci --ignore
 
 ## Work in a pane
 
-Use **Open Herdr** in the command palette or select **Herdr** in the session’s **+** menu. A shell tool’s transcript link opens that terminal directly. On first open, the panel prefers a shell belonging to the current Pi session, then Herdr’s focused pane. A closed selection leaves input disconnected until you choose a different pane.
+Press the Herdr icon in the conversation composer, run **Open Herdr** in the command palette, or select **Herdr** in the session’s **+** menu. The first split opens to the right of the conversation. Pi Roam honors existing tabs and saved layouts. A shell tool’s transcript link opens that terminal directly. On first open, the panel prefers a shell belonging to the current Pi session, then Herdr’s focused pane. A closed selection leaves input disconnected until you choose a different pane.
 
-- **Switch panes.** Click the title to search by workspace, tab, pane ID, name, agent, or working directory. Use the arrow keys and Enter to pick a result. The orange count filters agents waiting for input. **This session** shows panes tagged by the session’s shell tools.
-- **Create and focus.** The **+** in Herdr creates a workspace, tab, or split. These are ordinary Herdr panes. Use the agent’s `open` tool for a named shell. Choosing or creating a pane here leaves Herdr’s focus alone. The **More actions** menu can explicitly focus a workspace, tab, or agent in Herdr.
+- **Switch panes.** Click the title to search by workspace, tab, pane ID, name, agent, or working directory. Use the arrow keys and Enter to pick a result. The amber count in the header jumps to the next agent waiting for input. **Needs input** filters the list. On narrow panels the strip under the title offers pinned, recent and related panes, with a return arrow after a switch. **This session** shows panes tagged by the session’s shell tools.
+- **Create and focus.** The **+** in Herdr creates a workspace, tab, or split. **New session shell** creates a named shell shared with this Pi session’s agents, using the same metadata as the `open` tool. A local session folder is offered when available. A plain workspace, tab or split stays independent of the agent tools. Choosing or creating a pane here leaves Herdr’s focus alone. The **More actions** menu can explicitly focus a workspace, tab, or agent in Herdr.
+- **Organize.** Use **More actions** to pin a pane, rename the pane, tab or workspace, move a pane into another tab, or adjust a split. **Close pane** stops processes after confirmation. These layout changes require Herdr to report a stable terminal ID. Renaming a pane changes its display label and preserves its agent shell name.
+- **Quote in Pi.** Select output or click the chat bubble for the last 24 displayed lines. Check and edit the preview before adding it to the matching conversation draft. The preview keeps at most the last 12,000 characters. You decide when to send. The action appears with a single matching Pi composer mounted in this area.
+- **Inspect files.** For local Herdr with access to This device, click the folder in the status row or use the file icon when output includes paths such as `src/main.ts:14:9`. Pi Files can reveal the line when its link provider is available on that machine. The fallback opens the file. Remote Herdr targets skip local file links.
 - **Type directly.** Click or tap the screen. Arrow keys, Esc, Tab, Enter and Ctrl combinations go to the pane. Shift+Tab leaves it. Select output to copy it. The keyboard button toggles extra keys.
 - **Compose and review.** The bottom field keeps a separate draft per terminal while the panel stays mounted. Shift+Enter adds a line. Enter or the send button submits. Toggle ↵ off to omit the extra Enter. A multiline paste on the screen opens in the draft for review. Embedded newlines are still sent as part of the text.
-- **Read output.** Scroll up to pause updates, then choose **Jump to latest**. **History** and **Find in output** read up to 500 recent lines. Use **More actions** to copy plain text, wrap lines, or change the font size.
+- **Read output.** Scroll up to pause updates, then choose **Jump to latest**. **History** and **Find in output** read up to 500 recent lines. Use **More actions** to copy plain text. **Appearance** controls wrapping, font size and light or dark colors. The default follows Pi. View settings and per-session pins are kept in this browser tab’s session storage. Terminal drafts stay in memory.
 - **Recover.** If delivery fails, inspect the pane before resuming. The plugin drops unsent keystrokes, including a queued Enter. Other clients can still change the command line.
 
-The **Live** view uses `herdr terminal session observe` over an authenticated WebSocket. Each connection uses a single-use, pane-specific URL issued by Pi Roam. The browser applies full and incremental ANSI frames using xterm.js and renders text and styles. **Snapshot** indicates a fallback to polling `pane read`. The observer requests a 240-column view with up to 160 rows. This can clip wider screens. The plugin leaves PTY size and control with Herdr. Use the Herdr client for mouse reporting and graphics.
+With the pane active, search the command palette for **Herdr** to switch panes, find output, create or split, jump to a waiting agent, or review a quote. Commands appear when their targets are available.
+
+![Wide layout with a workspace navigator and a session shell](docs/desktop.png)
+
+The **Live** view uses `herdr terminal session observe` over an authenticated WebSocket. Each connection uses a single-use, pane-specific URL issued by Pi Roam. The browser applies full and incremental ANSI frames using xterm.js and renders text and styles. **Snapshot** indicates a fallback to polling `pane read`. The observer requests a 240-column view with up to 160 rows. This can clip wider screens. The observer leaves PTY size and control with Herdr. Explicit split adjustments use Herdr’s layout commands. Use the Herdr client for mouse reporting and graphics.
 
 <img src="docs/compact.png" width="320" alt="Compact terminal with extra keys"> <img src="docs/switcher.png" width="320" alt="Compact searchable pane switcher">
 
-Screenshots use simulated terminal data from the Chromium test harness.
+Screenshots show the plugin in a Chromium component test with simulated Herdr output and a test conversation host.
 
 ## Agent tools
 

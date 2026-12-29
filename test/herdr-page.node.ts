@@ -75,7 +75,7 @@ export async function setupHerdr(): Promise<void> {
 			"\x1b[36mpi-roam-herdr\x1b[0m \x1b[35mmain\x1b[0m",
 			"\x1b[32m❯\x1b[0m npm run check",
 			"",
-			"\x1b[2m> zero-herdr@0.2.0 check\x1b[0m",
+			"\x1b[2m> zero-herdr@0.3.0 check\x1b[0m",
 			"\x1b[2m> tsc -p . && biome check . && pi-roam plugin check .\x1b[0m",
 			"",
 			"\x1b[32m✓\x1b[0m Checked 34 files in 60ms.",

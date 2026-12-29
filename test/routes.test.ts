@@ -10,7 +10,16 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, type PersonId, type SignInId } from "@earendil-works/pi-roam/v1";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { owner, person, type TestServer, testServer, thingsStore } from "@earendil-works/pi-roam/v1/testing";
-import { ATTACH_PATH, attachPath, CREATE_PATH, FOCUS_PATH, INPUT_PATH, PANE_PATH, STATE_PATH } from "../paths.ts";
+import {
+	ATTACH_PATH,
+	attachPath,
+	CREATE_PATH,
+	FOCUS_PATH,
+	INPUT_PATH,
+	MANAGE_PATH,
+	PANE_PATH,
+	STATE_PATH,
+} from "../paths.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -44,7 +53,7 @@ const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("nod
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_LOG, JSON.stringify(args) + "\\n");
 if (args[0] === "api" && args[1] === "snapshot") {
-	process.stdout.write(JSON.stringify({ id: "cli:1", result: { snapshot: { version: "test", workspaces: [] } } }));
+	process.stdout.write(JSON.stringify({ id: "cli:1", result: { snapshot: { version: "test", workspaces: [{ workspace_id: "w1", label: "One" }], tabs: [{ tab_id: "w1:t1", workspace_id: "w1", label: "Main" }], panes: [{ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_1" }] } } }));
 } else if (args[0] === "workspace" && args[1] === "create" && args.includes("broken")) {
 	process.stdout.write(JSON.stringify({ id: "cli:1", error: { code: "bad_label", message: "label refused" } }));
 } else if (args[0] === "workspace" && args[1] === "create") {
@@ -53,6 +62,8 @@ if (args[0] === "api" && args[1] === "snapshot") {
 	process.stdout.write(JSON.stringify({ id: "cli:1", result: { tab: { tab_id: "w1:t2" }, root_pane: { pane_id: "w1:p3" } } }));
 } else if (args[0] === "pane" && args[1] === "split") {
 	process.stdout.write(JSON.stringify({ id: "cli:1", result: { pane: { pane_id: "w1:p2" } } }));
+} else if (args[0] === "workspace" && args[1] === "rename" && args.includes("broken")) {
+	process.stdout.write(JSON.stringify({ id: "cli:1", error: { code: "bad_label", message: "label refused" } }));
 } else if (args[0] === "pane" && args[1] === "read") {
 	process.stdout.write(existsSync(process.env.FAKE_OUT) ? readFileSync(process.env.FAKE_OUT, "utf8") : "");
 } else if (args[0] === "terminal" && args[1] === "session" && args[2] === "observe") {
@@ -126,6 +137,11 @@ const routes = [
 	{ method: "POST", path: INPUT_PATH, body: JSON.stringify({ pane: "w1:p1", text: "x" }) },
 	{ method: "POST", path: CREATE_PATH, body: JSON.stringify({ kind: "workspace" }) },
 	{ method: "POST", path: FOCUS_PATH, body: JSON.stringify({ workspace: "w1" }) },
+	{
+		method: "POST",
+		path: MANAGE_PATH,
+		body: JSON.stringify({ action: "rename", pane: "w1:p1", terminal: "term_1", target: "workspace", label: "W" }),
+	},
 	{ method: "POST", path: ATTACH_PATH, body: JSON.stringify({ pane: "w1:p1", cols: 240, rows: 48 }) },
 ];
 
@@ -263,6 +279,135 @@ it("rejects malformed input, invalid pane or key, and text over 65536 UTF-8 byte
 	];
 	for (const one of bad) {
 		assert.equal((await call(one.path, one.init, ownerToken)).status, 400, `${one.path} ${one.init.body ?? ""}`);
+	}
+	assert.deepEqual(await calls(), []);
+});
+
+it("renames workspaces, tabs and panes, deriving their ids from the fresh snapshot", async () => {
+	const cases = [
+		{
+			target: "workspace",
+			label: "Renamed WS",
+			args: ["workspace", "rename", "w1", "Renamed WS"],
+		},
+		{ target: "tab", label: "Renamed tab", args: ["tab", "rename", "w1:t1", "Renamed tab"] },
+		{ target: "pane", label: "Renamed pane", args: ["pane", "rename", "w1:p1", "Renamed pane"] },
+	];
+	for (const one of cases) {
+		await writeFile(log, "");
+		const response = await call(
+			MANAGE_PATH,
+			{
+				method: "POST",
+				body: JSON.stringify({
+					action: "rename",
+					pane: "w1:p1",
+					terminal: "term_1",
+					target: one.target,
+					label: one.label,
+				}),
+			},
+			ownerToken,
+		);
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { ok: true });
+		assert.deepEqual(await calls(), [["api", "snapshot"], one.args]);
+	}
+	const failed = await call(
+		MANAGE_PATH,
+		{
+			method: "POST",
+			body: JSON.stringify({
+				action: "rename",
+				pane: "w1:p1",
+				terminal: "term_1",
+				target: "workspace",
+				label: "broken",
+			}),
+		},
+		ownerToken,
+	);
+	assert.equal(failed.status, 200);
+	assert.deepEqual(await failed.json(), { ok: false, error: "label refused" });
+});
+
+it("moves a pane into a tab, resizes it, and closes it after the fresh pane check", async () => {
+	const cases = [
+		{
+			body: { action: "move", pane: "w1:p1", terminal: "term_1", tab: "w2:t2", direction: "down" },
+			args: ["pane", "move", "w1:p1", "--tab", "w2:t2", "--split", "down", "--no-focus"],
+		},
+		{
+			body: { action: "move", pane: "w1:p1", terminal: "term_1", tab: "w1:t2", direction: "right" },
+			args: ["pane", "move", "w1:p1", "--tab", "w1:t2", "--split", "right", "--no-focus"],
+		},
+		{
+			body: { action: "resize", pane: "w1:p1", terminal: "term_1", direction: "left" },
+			args: ["pane", "resize", "--direction", "left", "--pane", "w1:p1"],
+		},
+		{
+			body: { action: "resize", pane: "w1:p1", terminal: "term_1", direction: "up" },
+			args: ["pane", "resize", "--direction", "up", "--pane", "w1:p1"],
+		},
+		{
+			body: { action: "close", pane: "w1:p1", terminal: "term_1" },
+			args: ["pane", "close", "w1:p1"],
+		},
+	];
+	for (const one of cases) {
+		await writeFile(log, "");
+		const response = await call(MANAGE_PATH, { method: "POST", body: JSON.stringify(one.body) }, ownerToken);
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { ok: true });
+		assert.deepEqual(await calls(), [["api", "snapshot"], one.args]);
+	}
+});
+
+it("rejects a stale pane or replaced terminal before any Herdr write", async () => {
+	for (const body of [
+		{ action: "close", pane: "w9:p9", terminal: "term_1" },
+		{ action: "close", pane: "w1:p1", terminal: "term_other" },
+		{ action: "close", pane: "w1:p1", terminal: "term_1 " },
+		{ action: "rename", pane: "w1:p1", terminal: "term_other", target: "workspace", label: "X" },
+		{ action: "move", pane: "w1:p1", terminal: "term_other", tab: "w2:t2", direction: "right" },
+		{ action: "resize", pane: "w1:p1", terminal: "term_other", direction: "down" },
+	]) {
+		await writeFile(log, "");
+		const response = await call(MANAGE_PATH, { method: "POST", body: JSON.stringify(body) }, ownerToken);
+		assert.equal(response.status, 200, JSON.stringify(body));
+		const answer = (await response.json()) as { ok: boolean; error?: string };
+		assert.equal(answer.ok, false, JSON.stringify(body));
+		assert.match(answer.error ?? "", /stale/i);
+		assert.deepEqual(await calls(), [["api", "snapshot"]], JSON.stringify(body));
+	}
+});
+
+it("rejects malformed manage requests before reading Herdr", async () => {
+	const bad = [
+		"{",
+		"null",
+		"[]",
+		JSON.stringify({}),
+		JSON.stringify({ action: "nope", pane: "w1:p1", terminal: "term_1" }),
+		JSON.stringify({ action: "close", pane: "bad", terminal: "term_1" }),
+		JSON.stringify({ action: "close", pane: "w1:p1" }),
+		JSON.stringify({ action: "close", pane: "w1:p1", terminal: "" }),
+		JSON.stringify({ action: "close", pane: "w1:p1", terminal: 1 }),
+		JSON.stringify({ action: "rename", pane: "w1:p1", terminal: "term_1", target: "workspace" }),
+		JSON.stringify({ action: "rename", pane: "w1:p1", terminal: "term_1", target: "window", label: "X" }),
+		JSON.stringify({ action: "rename", pane: "w1:p1", terminal: "term_1", target: "pane", label: "" }),
+		JSON.stringify({ action: "rename", pane: "w1:p1", terminal: "term_1", target: "pane", label: "--clear" }),
+		JSON.stringify({ action: "rename", pane: "w1:p1", terminal: "term_1", target: "tab", label: 1 }),
+		JSON.stringify({ action: "rename", pane: "w1:p1", terminal: "term_1", target: "tab", label: "x".repeat(257) }),
+		JSON.stringify({ action: "move", pane: "w1:p1", terminal: "term_1", tab: "w1", direction: "right" }),
+		JSON.stringify({ action: "move", pane: "w1:p1", terminal: "term_1", tab: "w2:t2", direction: "left" }),
+		JSON.stringify({ action: "move", pane: "w1:p1", terminal: "term_1", tab: "w2:t2" }),
+		JSON.stringify({ action: "resize", pane: "w1:p1", terminal: "term_1", direction: "diagonal" }),
+		JSON.stringify({ action: "resize", pane: "w1:p1", terminal: "term_1" }),
+	];
+	for (const body of bad) {
+		const response = await call(MANAGE_PATH, { method: "POST", body }, ownerToken);
+		assert.equal(response.status, 400, body);
 	}
 	assert.deepEqual(await calls(), []);
 });
@@ -516,4 +661,33 @@ it("disconnects an observer if the specific browser sign-in is revoked", async (
 	}, context);
 	assert.equal((await within(live.closed, "revocation")).code, 4403);
 	await waitFor(() => (alive(pid) ? undefined : true), "observer child to exit");
+});
+
+it("creates a named Pi session shell with both ownership tokens and validates the request before calling Herdr", async () => {
+	const body = { kind: "shell", label: "build", session: "session:test", cwd: "/tmp" };
+	for (const invalid of [{ label: "Mixed" }, { session: "" }, { cwd: "relative" }, { label: "-bad" }])
+		assert.equal(
+			(await call(CREATE_PATH, { method: "POST", body: JSON.stringify({ ...body, ...invalid }) }, ownerToken))
+				.status,
+			400,
+		);
+	const response = await call(CREATE_PATH, { method: "POST", body: JSON.stringify(body) }, ownerToken);
+	assert.deepEqual(await response.json(), { ok: true, pane: "w2:p1" });
+	assert.deepEqual(await calls(), [
+		["api", "snapshot"],
+		["workspace", "create", "--cwd", "/tmp", "--label", "π build · sessio", "--no-focus"],
+		[
+			"pane",
+			"report-metadata",
+			"w2:p1",
+			"--source",
+			"zero.herdr",
+			"--title",
+			"pi-roam shell build",
+			"--token",
+			"pi_roam_session=session:test",
+			"--token",
+			"pi_roam_shell=build",
+		],
+	]);
 });

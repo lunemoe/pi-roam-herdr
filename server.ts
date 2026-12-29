@@ -1,4 +1,7 @@
 // Owner-only HTTP routes. Herdr exposes all terminals on this machine, across Pi Roam sessions.
+
+import { homedir } from "node:os";
+import { isAbsolute } from "node:path";
 import {
 	type Ctx,
 	contribute,
@@ -14,6 +17,7 @@ import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { errorText, herdr, herdrSnapshot } from "./herdr-cli.ts";
+import { manage, validManage } from "./manage.ts";
 import {
 	CLOSE_BAD_REQUEST,
 	CLOSE_FORBIDDEN,
@@ -24,9 +28,20 @@ import {
 	parseSizeParam,
 	SOCKET_OPEN,
 } from "./observer.ts";
+import { openShell } from "./open-shell.ts";
 import { PANE_ID, sendPaneInput, validAgent, validInput, WORKSPACE_ID } from "./pane-input.ts";
-import { ATTACH_PATH, attachPath, CREATE_PATH, FOCUS_PATH, INPUT_PATH, PANE_PATH, STATE_PATH } from "./paths.ts";
+import {
+	ATTACH_PATH,
+	attachPath,
+	CREATE_PATH,
+	FOCUS_PATH,
+	INPUT_PATH,
+	MANAGE_PATH,
+	PANE_PATH,
+	STATE_PATH,
+} from "./paths.ts";
 import { herdrPlugin } from "./plugin.ts";
+import { isShellName } from "./shell.ts";
 
 /** The Herdr tools' switches, a value per thing (`switchesValue`). */
 const HerdrSwitches = herdrPlugin.thingValue(HerdrToolsKind, "switches", switchesValue(HERDR_SWITCHES));
@@ -35,14 +50,22 @@ const TAB_ID = /^w\d+:t\d+$/;
 const validText = (value: unknown, max: number): value is string =>
 	typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0");
 
+type NewShell = { kind: "shell"; session: string; label?: string; cwd?: string };
 type Create =
 	| { kind: "workspace"; label?: string; cwd?: string }
 	| { kind: "tab"; workspace: string; label?: string; cwd?: string }
 	| { kind: "split"; pane: string; direction: "right" | "down"; cwd?: string };
 
-function validCreate(body: unknown): body is Create {
+function validCreate(body: unknown): body is Create | NewShell {
 	if (body === null || typeof body !== "object") return false;
 	const b = body as Record<string, unknown>;
+	if (b.kind === "shell")
+		return (
+			typeof b.session === "string" &&
+			/^[a-zA-Z0-9_:-]{1,128}$/.test(b.session) &&
+			(b.label === undefined || (typeof b.label === "string" && isShellName(b.label))) &&
+			(b.cwd === undefined || (validText(b.cwd, 4096) && isAbsolute(b.cwd)))
+		);
 	if (b.kind !== "workspace" && b.kind !== "tab" && b.kind !== "split") return false;
 	if (b.label !== undefined && !validText(b.label, 256)) return false;
 	if (b.cwd !== undefined && !validText(b.cwd, 4096)) return false;
@@ -117,7 +140,11 @@ export default defineFacet((host) => {
 					handler: async (_request, ctx) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
 						try {
-							return json({ ok: true, snapshot: await herdrSnapshot(10_000) });
+							return json({
+								ok: true,
+								snapshot: await herdrSnapshot(10_000),
+								local: !process.env.PI_HERDR_MACHINE?.trim(),
+							});
 						} catch (error) {
 							return json({ ok: false, error: errorText(error) });
 						}
@@ -170,6 +197,15 @@ export default defineFacet((host) => {
 						}
 						if (!validCreate(body)) return { kind: "error", status: 400 };
 						try {
+							if (body.kind === "shell") {
+								const { value, terminal } = await openShell(
+									body.session,
+									body.label,
+									body.cwd,
+									() => body.cwd ?? homedir(),
+								);
+								return json({ ok: true, pane: value.pane, ...(terminal ? { terminal } : {}) });
+							}
 							const result = (await herdr(createArgs(body), { timeoutMs: 10_000 })) as {
 								root_pane?: { pane_id?: unknown };
 								pane?: { pane_id?: unknown };
@@ -241,6 +277,21 @@ export default defineFacet((host) => {
 						} catch (error) {
 							return json({ ok: false, error: errorText(error) });
 						}
+					},
+				},
+				/** Rename, move, resize or close in Herdr: `{ action, pane, terminal, ... }`, after a fresh pane check. */
+				[`POST ${MANAGE_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						let body: unknown;
+						try {
+							body = await request.json();
+						} catch {
+							return { kind: "error", status: 400 };
+						}
+						if (!validManage(body)) return { kind: "error", status: 400 };
+						const result = await manage(body);
+						return json(result);
 					},
 				},
 			},

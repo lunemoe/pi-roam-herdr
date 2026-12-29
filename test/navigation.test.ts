@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { groupsOf, paneKey, paneRoute, selectPane } from "../navigation.ts";
 
+import { quoteText, shortcuts } from "../preferences.ts";
+
 const other = {
 	workspace_id: "w1",
 	tab_id: "w1:t1",
@@ -35,4 +37,18 @@ it("combines session and attention filters with workspace, shell and foreground 
 	assert.deepEqual(groupsOf(snapshot, "test", "mine", "bench build Repo")[0].rows[0].panes, [mine]);
 	assert.deepEqual(groupsOf(snapshot, "test", "attention", "pi")[0].rows[0].panes, [other]);
 	assert.deepEqual(groupsOf(snapshot, "test", "mine", "blocked"), []);
+});
+
+it("prioritizes pins, then recent panes, skipping duplicates, missing and active terminals", () => {
+	const pinned = { ...other, pane_id: "w1:p4", terminal_id: "four" };
+	assert.deepEqual(shortcuts([other, mine, pinned], mine, "test", ["four", "gone"], ["second", "first", "four"]), [
+		pinned,
+		other,
+	]);
+});
+it("fences output with literal backticks and keeps a title on one line", () => {
+	assert.equal(
+		quoteText("build\nnow", "w1:p1", "```\ntest"),
+		"\nHerdr · build now (w1:p1)\n````text\n```\ntest\n````\n",
+	);
 });

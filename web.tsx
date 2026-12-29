@@ -1,12 +1,18 @@
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { type Command, command, TerminalIcon, useCommand } from "@earendil-works/pi-roam/v1/web";
+import { type Command, command, useCommand } from "@earendil-works/pi-roam/v1/web";
 import { switchesPage } from "@earendil-works/pi-roam/v1/web/harness";
-import { SessionParts, type SideCommandsProps, sidePart } from "@earendil-works/pi-roam/v1/web/transcript";
+import {
+	composerPart,
+	SessionParts,
+	type SideCommandsProps,
+	sidePart,
+} from "@earendil-works/pi-roam/v1/web/transcript";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { HerdrPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { paneRoute } from "./navigation.ts";
 import { HerdrPaneView } from "./panel.tsx";
+import { ComposerHerdr, HerdrMark, HerdrTabName, paneCommands } from "./pi-chat.tsx";
 import { herdrPlugin } from "./plugin.ts";
 import { herdrToolCards } from "./tool-cards.tsx";
 
@@ -14,7 +20,7 @@ import { herdrToolCards } from "./tool-cards.tsx";
 export const OpenHerdr: Command = {
 	id: herdrPlugin.id("open"),
 	title: messages.message("openHerdr"),
-	icon: TerminalIcon,
+	icon: HerdrMark,
 };
 
 /** The Herdr pane's side entry's command: opens the pane in the view's area. */
@@ -28,20 +34,23 @@ export default defineFacet((_host, self) => {
 		sidePart({
 			token: HerdrPane,
 			title: messages.message("paneTitle"),
-			icon: TerminalIcon,
+			icon: HerdrMark,
 			component: HerdrPaneView,
-			placement: "below",
+			placement: "beside",
+			tabName: HerdrTabName,
 			route: paneRoute,
 			keepMounted: true,
 			commands: HerdrCommands,
 		}),
 	]);
 	command(self, OpenHerdr);
+	for (const action of Object.values(paneCommands)) command(self, action);
+	composerPart(self, { slot: "footer", part: herdrPlugin.id("composer"), component: ComposerHerdr });
 	herdrToolCards(self);
 	self.contribute(Translations, messages.translations);
 	switchesPage(self, HerdrToolsKind, {
 		title: messages.message("toolsTitle"),
-		icon: TerminalIcon,
+		icon: HerdrMark,
 		note: messages.message("toolsNote"),
 		hiddenLine: messages.message("toolsHidden"),
 		switches: HERDR_SWITCHES,

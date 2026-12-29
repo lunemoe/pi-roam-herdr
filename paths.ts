@@ -11,11 +11,14 @@ export const PANE_PATH = herdrPlugin.route("pane");
 /** `POST { pane, text?, keys? }`: type literal text and/or press keys in a Herdr pane (input from the page). */
 export const INPUT_PATH = herdrPlugin.route("input");
 
-/** `POST { kind, ... }`: create a workspace, tab or split pane in Herdr without focusing it. */
+/** `POST { kind, ... }`: create a session shell, workspace, tab or split pane in Herdr without focusing it. */
 export const CREATE_PATH = herdrPlugin.route("create");
 
 /** `POST { workspace }`, `{ agent }` or `{ tab }`: focus that workspace, agent or tab in Herdr. */
 export const FOCUS_PATH = herdrPlugin.route("focus");
+
+/** `POST { action, pane, terminal, ... }`: rename a pane, workspace or tab, or move, resize or close a pane. */
+export const MANAGE_PATH = herdrPlugin.route("manage");
 
 /** `POST { pane, cols, rows }`: an owner-only, single-use URL for a pane's read-only live frames socket. */
 export const ATTACH_PATH = herdrPlugin.route("attach");

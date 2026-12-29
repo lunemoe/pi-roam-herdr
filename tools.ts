@@ -32,29 +32,11 @@ import type { CodeModeTool, HarnessTool } from "@earendil-works/pi-roam/v1/worke
 import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { herdrDetails, usedHerdr } from "./call-line.ts";
 import { HerdrToolsKind } from "./contract.ts";
-import {
-	errorText,
-	type HerdrPane,
-	herdr,
-	herdrSnapshot,
-	METADATA_SOURCE,
-	shellNameOf,
-	shellsOf,
-	TOKEN_SESSION,
-	TOKEN_SHELL,
-} from "./herdr-cli.ts";
+import { errorText, type HerdrPane, herdr, herdrSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
+import { openShell } from "./open-shell.ts";
 import { sendPaneInput, serialByKey, validAgent, WORKSPACE_ID } from "./pane-input.ts";
 import { runCommand, shellDirectory } from "./runner.ts";
-import {
-	checkedShellName,
-	deltaSince,
-	isShellName,
-	nextShellName,
-	shellRow,
-	stripAnsi,
-	treeRows,
-	treeText,
-} from "./shell.ts";
+import { checkedShellName, deltaSince, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
 
 /** Where a conversation works now (OpenHarness.location); none when it works nowhere. */
 export type LocationOf = (conversation: ConversationId, context: Context) => Promise<Location | undefined>;
@@ -85,7 +67,6 @@ function fail(message: string): never {
 	throw new Error(message.startsWith("herdr:") ? message : `herdr: ${message}`);
 }
 
-const openSerial = serialByKey();
 const readSerial = serialByKey();
 function isDirectory(path: string) {
 	return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
@@ -192,60 +173,16 @@ function openTool(session: string, locationOf: LocationOf): HarnessTool {
 			),
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
-		execute: async ({ name, cwd }, api, context) =>
-			openSerial(session, async () => {
-				const snapshot = await herdrSnapshot();
-				const taken = shellsOf(snapshot, session)
-					.map(shellNameOf)
-					.filter((n): n is string => n !== undefined);
-				const shell = name === undefined ? nextShellName(taken) : name;
-				if (!isShellName(shell))
-					fail(
-						`"${shell}" is not a shell name: lowercase letters, digits, _ and -, starting with a letter, at most 32 characters`,
-					);
-				if (taken.includes(shell))
-					fail(`this session already has a live shell named "${shell}"; use it, close it, or pick another name`);
-				const remote = process.env.PI_HERDR_MACHINE?.trim();
-				if (remote && (!cwd || !isAbsolute(cwd)))
-					fail("A remote Herdr shell needs an absolute cwd on that machine");
-				const folder = remote && cwd ? cwd : resolveCwd(await locationOf(api.conversationId, context), cwd);
-				const label = `π ${shell} · ${session.slice(0, 6)}`;
-				const created = (await herdr(["workspace", "create", "--cwd", folder, "--label", label, "--no-focus"])) as {
-					workspace?: { workspace_id?: string };
-					tab?: { tab_id?: string };
-					root_pane?: { pane_id?: string; terminal_id?: string };
-				};
-				const paneId = created?.root_pane?.pane_id;
-				const workspace = created?.workspace?.workspace_id;
-				const tab = created?.tab?.tab_id;
-				if (paneId === undefined || workspace === undefined)
-					fail("Herdr created no workspace and pane for the shell");
-				try {
-					await herdr([
-						"pane",
-						"report-metadata",
-						paneId,
-						"--source",
-						METADATA_SOURCE,
-						"--title",
-						`pi-roam shell ${shell}`,
-						"--token",
-						`${TOKEN_SESSION}=${session}`,
-						"--token",
-						`${TOKEN_SHELL}=${shell}`,
-					]);
-				} catch (error) {
-					// Never leave an untagged pane behind: without the tokens no call of this session can find it.
-					await herdr(["pane", "close", paneId]).catch(() => undefined);
-					fail(`could not tag the new pane: ${errorText(error)}`);
-				}
-				const value = { shell, pane: paneId, workspace, tab: tab ?? "", cwd: folder };
-				return answer(
-					value,
-					`Opened shell "${shell}" in Herdr pane ${paneId} (workspace ${workspace}) at ${folder}.`,
-					herdrDetails({ pane_id: paneId, terminal_id: created?.root_pane?.terminal_id }, shell),
-				);
-			}),
+		execute: async ({ name, cwd }, api, context) => {
+			const { value, terminal } = await openShell(session, name, cwd, async () =>
+				resolveCwd(await locationOf(api.conversationId, context), cwd),
+			);
+			return answer(
+				value,
+				`Opened shell "${value.shell}" in Herdr pane ${value.pane} (workspace ${value.workspace}) at ${value.cwd}.`,
+				herdrDetails({ pane_id: value.pane, terminal_id: terminal }, value.shell),
+			);
+		},
 	});
 }
 

@@ -8,11 +8,17 @@ import { describe, it } from "node:test";
 import { PAGE_SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
-import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
+import {
+	ComposerParts,
+	OpenConversationProvider,
+	SessionParts,
+	SessionSideProvider,
+} from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
 import { useState } from "react";
 import { HerdrPane } from "../contract.web.ts";
 import { INPUT_PATH } from "../paths.ts";
+import { useHerdrFiles } from "../pi-files.tsx";
 import { herdrCalls, ownerToken, removePane, setupHerdr } from "./herdr-page.node.ts";
 
 type Posted = { readonly pane: string; readonly text?: string; readonly keys?: readonly string[] };
@@ -24,18 +30,48 @@ const WAIT = { timeout: 5000 };
 function HerdrPaneHost() {
 	const [piece, setPiece] = useState<readonly string[]>([]);
 	const parts = useRegistry(SessionParts);
+	const [draft, add] = useState("");
+	const [opener, opened] = useState("");
+	const composer = useRegistry(ComposerParts)?.get("zero.herdr.composer")?.value;
+	const Footer = composer?.slot === "footer" ? composer.component : undefined;
 	const entry = parts?.find((part) => part.slot === "side" && part.part === HerdrPane.part);
 	if (entry === undefined || entry.slot !== "side") return null;
 	const Component = entry.component;
 	return (
-		<div data-herdr-host="" style={{ display: "flex", width: "100vw", height: "100vh", flexDirection: "column" }}>
-			<Component
-				session={"session:test" as never}
-				conversation={"conversation:test" as never}
-				piece={piece}
-				onPiece={setPiece}
-			/>
-		</div>
+		<SessionSideProvider
+			value={{
+				area: "testing",
+				open: (entry: string | { part: string }) => opened(typeof entry === "string" ? entry : entry.part),
+			}}
+		>
+			<OpenConversationProvider value={opened}>
+				<div style={{ position: "absolute", left: "-500px" }} data-opener={opener} data-draft={draft}>
+					{Footer && (
+						<Footer
+							where={{
+								workspace: "workspace:test" as never,
+								session: "session:test" as never,
+								conversation: "conversation:test" as never,
+							}}
+							insert={(value) => add(String(value))}
+							focus={() => {}}
+						/>
+					)}
+				</div>
+				<div
+					data-placement={entry.placement}
+					data-herdr-host=""
+					style={{ display: "flex", width: "100vw", height: "100vh", flexDirection: "column" }}
+				>
+					<Component
+						session={"session:test" as never}
+						conversation={"conversation:test" as never}
+						piece={piece}
+						onPiece={setPiece}
+					/>
+				</div>
+			</OpenConversationProvider>
+		</SessionSideProvider>
 	);
 }
 
@@ -291,4 +327,147 @@ describe("the Herdr pane", () => {
 		assert.equal(document.querySelector("textarea"), null);
 		assert.equal(posts.length, 2);
 	});
+	it("opens beside chat, previews a quote, and inserts only reviewed text into the same conversation", async () => {
+		const { page, posts } = await herdrPage();
+		const button = (name: string) => page.screen.getByRole("button", { name });
+		assert.equal(document.querySelector("[data-herdr-host]")?.getAttribute("data-placement"), "beside");
+		button("Open Herdr").click();
+		await waitFor(() =>
+			assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), HerdrPane.part),
+		);
+		const range = document.createRange();
+		const text = Array.from(document.querySelectorAll("pre span span")).find((el) =>
+			el.textContent?.includes("npm test"),
+		)!;
+		range.selectNodeContents(text);
+		window.getSelection()?.removeAllRanges();
+		window.getSelection()?.addRange(range);
+		await page.user.click(await page.screen.findByRole("button", { name: "Quote selection" }));
+		const preview = page.screen.getByRole("textbox", { name: "Output" }) as HTMLTextAreaElement;
+		assert.equal(preview.value.trim(), "npm test");
+		assert.equal(document.querySelector("[data-draft]")?.getAttribute("data-draft"), "");
+		await page.user.clear(preview);
+		await page.user.type(preview, "just this");
+		await page.user.click(button("Add to draft"));
+		assert.match(
+			document.querySelector("[data-draft]")?.getAttribute("data-draft") ?? "",
+			/build \(w1:p2\)\n```text\njust this\n```/,
+		);
+		assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), "conversation:test");
+		assert.equal(posts.length, 0);
+	});
+	it("returns from a blocked agent, pins the shell, and changes appearance in a narrow side pane", async () => {
+		const { page, posts } = await herdrPage();
+		const button = (name: string) => page.screen.getByRole("button", { name });
+		const host = document.querySelector<HTMLElement>("[data-herdr-host]")!;
+		host.style.width = "390px";
+		host.style.height = "620px";
+		await waitFor(() => assert.equal(document.querySelector("nav"), null), WAIT);
+		await page.user.click(button("Next waiting agent"));
+		await waitFor(() => assert.equal(document.querySelector("code")?.textContent, "w1:p3"));
+		await page.user.click(button("Previous pane"));
+		await waitFor(() => assert.equal(document.querySelector("code")?.textContent, "w1:p2"));
+		await page.user.click(button("More actions"));
+		await page.user.click(button("Pin pane"));
+		await page.user.click(button("More actions"));
+		assert.ok(button("Unpin pane"));
+		await page.user.click(button("Appearance"));
+		await page.user.click(button("Dark"));
+		assert.equal(getComputedStyle(document.querySelector("[data-herdr]")!).colorScheme, "dark");
+		await page.user.click(button("Light"));
+		assert.equal(getComputedStyle(document.querySelector("[data-herdr]")!).colorScheme, "light");
+		assert.equal(posts.length, 0);
+	});
+	it("renames the visible shell, cancels a close, then confirms it and leaves input disconnected", async () => {
+		const { page } = await herdrPage();
+		const button = (name: string) => page.screen.getByRole("button", { name });
+		await page.user.click(button("More actions"));
+		await page.user.click(button("Rename"));
+		const name = page.screen.getByRole("textbox", { name: "New name" });
+		await page.user.clear(name);
+		await page.user.type(name, "checks");
+		await page.user.click(button("Save"));
+		await waitFor(() => assert.ok(button("Switch pane").textContent?.includes("checks")), WAIT);
+		await page.user.click(button("More actions"));
+		await page.user.click(button("Close pane"));
+		await page.user.click(button("Cancel"));
+		assert.equal(
+			(await herdrCalls()).some((a) => a[1] === "close"),
+			false,
+		);
+		await page.user.click(button("More actions"));
+		await page.user.click(button("Close pane"));
+		await page.user.click(button("Close and stop"));
+		await waitFor(() => assert.ok(page.screen.queryByText("This pane is no longer available")), WAIT);
+		assert.equal(document.querySelector("textarea"), null);
+	});
+	it("shares a newly created named shell with this session without sending a command", async () => {
+		const { page, posts } = await herdrPage();
+		const button = (name: string) => page.screen.getByRole("button", { name });
+		await page.user.click(button("Create in Herdr"));
+		await page.user.click(button("New session shell"));
+		const field = page.screen.getByRole("textbox", { name: "Name (optional)" });
+		await page.user.type(field, "lint");
+		await page.user.click(button("Create"));
+		await waitFor(() => assert.equal(document.querySelector("code")?.textContent, "w3:p1"), WAIT);
+		assert.ok(button("Switch pane").textContent?.includes("lint"));
+		assert.equal(posts.length, 0);
+		assert.ok(
+			(await herdrCalls()).some(
+				(args) => args.includes("pi_roam_session=session:test") && args.includes("pi_roam_shell=lint"),
+			),
+		);
+	});
+	it("keeps output readable with the Chinese touch keyboard open", async () => {
+		const { page, posts } = await herdrPage();
+		await page.setViewport({ width: 390, height: 844, phone: true });
+		page.setLanguage("zh-Hans");
+		const host = document.querySelector<HTMLElement>("[data-herdr-host]")!;
+		host.style.height = "315px";
+		const keys = await page.screen.findByRole("button", { name: "额外按键" });
+		await waitFor(() => assert.equal(document.querySelector("nav"), null));
+		if (keys.getAttribute("aria-pressed") !== "true") await page.user.click(keys);
+		const esc = await page.screen.findByRole("button", { name: "Esc" });
+		assert.ok(document.querySelector("pre")!.clientHeight >= 140);
+		assert.equal(host.scrollWidth, host.clientWidth);
+		await page.user.click(esc);
+		await waitFor(() => assert.deepEqual(posts, [{ pane: "w1:p2", keys: ["esc"] }]), WAIT);
+	});
+});
+
+function FilesProbe({ workspace, local }: { workspace: string; local: boolean }) {
+	const files = useHerdrFiles(workspace as never, "test" as never, local, "/work/demo");
+	return files.openFolder && files.openFile ? (
+		<>
+			<button type="button" onClick={files.openFolder}>
+				folder
+			</button>
+			<button type="button" onClick={() => files.openFile?.("src/page.ts", 12)}>
+				file
+			</button>
+		</>
+	) : null;
+}
+it("opens local folders and relative paths via Pi Files and hides remote links", async () => {
+	const page = await componentPage({ as: "owner" });
+	const routes: unknown[] = [];
+	page.render(
+		<SessionSideProvider
+			value={{
+				area: "files",
+				open: (entry: string | { part: string }, value?: unknown) => {
+					routes.push([typeof entry === "string" ? entry : entry.part, value]);
+				},
+			}}
+		>
+			<FilesProbe workspace={page.team} local />
+			<FilesProbe workspace={page.team} local={false} />
+		</SessionSideProvider>,
+	);
+	await page.loaded();
+	const button = (name: string) => page.screen.getByRole("button", { name });
+	await page.user.click(button("folder"));
+	await page.user.click(button("file"));
+	assert.match(JSON.stringify(routes[0]), /pi.files.pane.*\/work\/demo/);
+	assert.match(JSON.stringify(routes[1]), /pi.files.file.*\/work\/demo\/src\/page.ts/);
 });

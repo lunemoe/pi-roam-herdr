@@ -1,3 +1,18 @@
+## [0.3.0]
+
+### Added
+
+- Open Herdr from the Pi composer, show the selected shell in the tab title, and add five contextual commands.
+- Preview selected or recent output and insert edited text into the current conversation draft.
+- Open local folders and file references in Pi Files and use the session folder when creating shells.
+- Create agent-accessible named session shells from the panel. Pin panes, jump to a waiting agent and return to the previous pane.
+- Rename workspaces, tabs and panes, move panes between tabs, resize splits, and confirm pane closure. Each management request checks the selected terminal against a fresh Herdr snapshot.
+
+### Changed
+
+- Open beside the conversation by default. Existing Pi Roam layouts remain in place.
+- Adapt the navigator and terminal to narrow sidebars, touch keyboards, and light and dark Pi themes. Keep display preferences in browser session storage.
+
 ## [0.2.0]
 
 ### Added

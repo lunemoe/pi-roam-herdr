@@ -32,6 +32,29 @@ if (args[0] === "api" && args[1] === "snapshot") {
 	frame(1, true, "\x1b[2J\x1b[HBuild\r\nWaiting");
 	setTimeout(() => frame(2, false, "\x1b[2;1H\x1b[KFinished"), 120);
 	setInterval(() => {}, 1000);
+} else if (args[0] === "workspace" && args[1] === "create") {
+	const workspace = { workspace_id: "w3", label: args[args.indexOf("--label") + 1] };
+	const tab = { workspace_id: "w3", tab_id: "w3:t1" };
+	const pane = { ...tab, pane_id: "w3:p1", terminal_id: "term_09" };
+	state.snapshot.panes.push(pane);
+	state.snapshot.workspaces.push(workspace);
+	state.snapshot.tabs.push(tab);
+	writeFileSync(statePath, JSON.stringify(state));
+	process.stdout.write(JSON.stringify({ id: "test", result: { root_pane: pane, workspace, tab } }));
+} else if (args[0] === "pane" && args[1] === "report-metadata") {
+	state.snapshot.panes.find((p) => p.pane_id === args[2]).tokens = Object.fromEntries(
+		args.filter((a) => a.startsWith("pi_roam_")).map((a) => a.split("=")),
+	);
+	writeFileSync(statePath, JSON.stringify(state));
+	ok();
+} else if (args[0] === "pane" && args[1] === "rename") {
+	state.snapshot.panes.find((p) => p.pane_id === args[2]).label = args[3];
+	writeFileSync(statePath, JSON.stringify(state));
+	ok();
+} else if (args[0] === "pane" && args[1] === "close") {
+	state.snapshot.panes = state.snapshot.panes.filter((p) => p.pane_id !== args[2]);
+	writeFileSync(statePath, JSON.stringify(state));
+	ok();
 } else if (args[0] === "pane" && args[1] === "split") {
 	const pane = { ...state.snapshot.panes[1], pane_id: "w1:p4", terminal_id: "term_05", title: "New pane", tokens: {} };
 	state.snapshot.panes.push(pane);

@@ -1,53 +1,64 @@
 import {
 	AddIcon,
-	CheckIcon,
 	CloseIcon,
 	FolderIcon,
+	KeepIcon,
 	KeyboardArrowDownIcon,
 	LayersIcon,
 	MoreHorizIcon,
-	OpenInNewIcon,
-	RefreshIcon,
+	ReplyIcon,
 	SearchIcon,
 	SmartToyIcon,
 	TerminalIcon,
+	useCommand,
 	useMessages,
 	ViewAgendaIcon,
 	ViewColumn2Icon,
 } from "@earendil-works/pi-roam/v1/web";
+import { FileLinks } from "@earendil-works/pi-roam/v1/web/files";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { HerdrPane, HerdrSnapshot } from "./herdr-cli.ts";
 import { IconButton } from "./icon-button.tsx";
 import { messages } from "./messages.ts";
 import { belongs, groupsOf, locationOf, paneKey, paneName, type Scope, selectPane } from "./navigation.ts";
+import { PaneActions } from "./pane-actions.tsx";
 import s from "./panel.module.css";
-import { CREATE_PATH, FOCUS_PATH, STATE_PATH } from "./paths.ts";
+import { CREATE_PATH, FOCUS_PATH, MANAGE_PATH, STATE_PATH } from "./paths.ts";
+import { HerdrMark, paneCommands, usePiDraft, useTabLabel } from "./pi-chat.tsx";
+import { useHerdrFiles } from "./pi-files.tsx";
+import { shortcuts, useAppearance, useFavorites } from "./preferences.ts";
 import { Terminal } from "./terminal.tsx";
 import { postJson, usePoll } from "./use-poll.ts";
 
 type Props = SidePartProps<string | undefined>;
 export function HerdrPaneView(props: Props) {
-	return <Panel key={props.session} {...props} />;
+	return (
+		<FileLinks session={props.session}>
+			<Panel key={props.session} {...props} />
+		</FileLinks>
+	);
 }
 
-function Panel({ session, route }: Props) {
+function Panel({ session, conversation, route }: Props) {
 	const { t } = useMessages(messages);
 	const root = useRef<HTMLElement>(null);
 	const [visible, setVisible] = useState(false);
 	const [compact, setCompact] = useState(true);
-	const [hide, setHide] = useState(false);
+	const [view, update] = useAppearance();
+	const { size, hide, wrap, theme } = view;
 	const [menu, setMenu] = useState<"switch" | "new" | "more">();
-	const [busy, setBusy] = useState<"focus" | "create">();
+	const [busy, setBusy] = useState<"focus" | "create" | "manage">();
 	const [problem, setProblem] = useState("");
 	const [drafts] = useState(() => new Map<string, string>());
-	const [size, setSize] = useState(13);
+
 	const [enter, setEnter] = useState(true);
-	const [wrap, setWrap] = useState(true);
+
 	const [find, setFind] = useState(false);
 	const [copied, setCopied] = useState(false);
 	const copy = useRef("");
-	const [awaiting, setAwaiting] = useState<string>();
+	const [awaiting, setAwaiting] = useState<{ pane: string; terminal?: string }>();
+	const [changed, setChanged] = useState<{ id: string; tab: string; closed: boolean }>();
 	useLayoutEffect(() => {
 		if (menu && menu !== "switch") root.current?.querySelector<HTMLElement>("[data-pop] button")?.focus();
 	}, [menu]);
@@ -68,6 +79,20 @@ function Panel({ session, route }: Props) {
 	const snapshot = (body?.snapshot ?? {}) as HerdrSnapshot;
 	const selected = selectPane(snapshot, session, route.value);
 	const key = selected && paneKey(selected);
+	const { pins, recent, toggle: pin } = useFavorites(session, key);
+	const panes = snapshot.panes ?? [];
+	const files = useHerdrFiles(session, conversation, body?.local === true, selected ? locationOf(selected) : "");
+	const insert = usePiDraft(session, conversation);
+	const [quoteRequest, requestQuote] = useState(0);
+	const waiting = panes.filter((p) => p.agent_status === "blocked");
+	const next =
+		waiting.find((p) => p !== selected && panes.indexOf(p) > panes.indexOf(selected!)) ??
+		waiting.find((p) => p !== selected);
+	const fast = selected ? shortcuts(panes, selected, session, pins, recent) : [];
+	const previous = recent.map((id) => panes.find((p) => paneKey(p) === id)).find((p) => p && p !== selected);
+	const pinned = !!key && pins.includes(key);
+	const label = selected ? paneName(selected) : undefined;
+	useTabLabel(session, key, label);
 	const current = useRef<string | undefined>(undefined);
 	useLayoutEffect(() => {
 		current.current = key;
@@ -81,7 +106,9 @@ function Panel({ session, route }: Props) {
 	}, [key, route]);
 	useEffect(() => {
 		if (!awaiting) return;
-		const pane = snapshot.panes?.find((p) => p.pane_id === awaiting);
+		const pane = snapshot.panes?.find((p) =>
+			awaiting.terminal ? p.terminal_id === awaiting.terminal : p.pane_id === awaiting.pane,
+		);
 		if (pane) {
 			setAwaiting(undefined);
 			route.go(paneKey(pane));
@@ -132,7 +159,10 @@ function Panel({ session, route }: Props) {
 		try {
 			const result = await postJson(create ? CREATE_PATH : FOCUS_PATH, payload);
 			if (create && from === current.current) {
-				setAwaiting(String(result.pane));
+				setAwaiting({
+					pane: String(result.pane),
+					terminal: typeof result.terminal === "string" ? result.terminal : undefined,
+				});
 				setFind(false);
 			}
 			refresh.current();
@@ -142,13 +172,51 @@ function Panel({ session, route }: Props) {
 			setBusy(undefined);
 		}
 	}
-	const unavailable = !!error || !!busy || !!awaiting || !body;
-	const sidebar = <Navigator {...{ snapshot, session, selected, pick }} close={rail ? undefined : dismiss} />;
+	const transitioning = !!changed && changed.id === key && (changed.closed || changed.tab === selected?.tab_id);
+	useEffect(() => {
+		if (changed && !changed.closed && changed.id === key && selected?.tab_id !== changed.tab) setChanged(undefined);
+	}, [changed, key, selected?.tab_id]);
+	const unavailable = transitioning || !!error || !!busy || !!awaiting || !body;
+	async function manage(payload: Record<string, string>) {
+		if (!selected?.terminal_id || unavailable) return;
+		setBusy("manage");
+		setProblem("");
+		if (payload.action !== "resize") setMenu(undefined);
+		try {
+			await postJson(MANAGE_PATH, { ...payload, pane: selected.pane_id, terminal: selected.terminal_id });
+			if (key && (payload.action === "close" || payload.action === "move"))
+				setChanged({ id: key, tab: selected.tab_id, closed: payload.action === "close" });
+			if (payload.action === "close" && key) {
+				drafts.delete(key);
+				if (pinned) pin(key);
+			}
+			refresh.current();
+		} catch (err) {
+			setMenu(undefined);
+			setProblem(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusy(undefined);
+		}
+	}
+	function switcher() {
+		if (rail) root.current?.querySelector<HTMLInputElement>("nav input")?.focus();
+		else toggle("switch");
+	}
+	useCommand(paneCommands.switchCmd, visible && !menu ? switcher : undefined);
+	useCommand(paneCommands.newCmd, visible && !unavailable && !menu ? () => toggle("new") : undefined);
+	useCommand(paneCommands.findCmd, visible && selected && !menu ? () => setFind(true) : undefined);
+	useCommand(
+		paneCommands.quoteCmd,
+		visible && selected && insert && !menu ? () => requestQuote((v) => v + 1) : undefined,
+	);
+	useCommand(paneCommands.attentionCmd, visible && next && !menu ? () => pick(next) : undefined);
+	const sidebar = <Navigator {...{ snapshot, session, selected, pick, pins }} close={rail ? undefined : dismiss} />;
 	return (
 		<section
 			className={s.panel}
 			ref={root}
 			data-herdr=""
+			data-theme={theme}
 			aria-label="Herdr"
 			onKeyDown={(e) => {
 				if (e.key === "Escape" && menu) {
@@ -168,7 +236,7 @@ function Panel({ session, route }: Props) {
 						<IconButton
 							label={rail ? t("fit") : t("show")}
 							active={rail || menu === "switch"}
-							onClick={() => setHide(!hide)}
+							onClick={() => update({ hide: !hide })}
 						>
 							<ViewColumn2Icon />
 						</IconButton>
@@ -179,25 +247,37 @@ function Panel({ session, route }: Props) {
 						aria-label={t("switchPane")}
 						aria-expanded={menu === "switch"}
 						title={selected ? `${locationOf(selected)} · ${selected.pane_id}` : "Herdr"}
-						onClick={() => {
-							if (rail) {
-								root.current?.querySelector<HTMLInputElement>("nav input")?.focus();
-							} else toggle("switch");
-						}}
+						onClick={switcher}
 					>
-						{selected ? (
-							<>
-								{compact && <TerminalIcon />}
-								<span className={s.crumb}>{workspace?.label || selected.workspace_id}</span>
-								{tab?.label && <span className={s.tab}>{tab.label}</span>}
-								<strong>{paneName(selected)}</strong>
-								{!rail && <KeyboardArrowDownIcon />}
-							</>
-						) : (
-							<strong>Herdr</strong>
-						)}
+						<span className={s.mark}>{selected?.agent ? <SmartToyIcon /> : <HerdrMark />}</span>
+						<span className={s.identity}>
+							<strong>
+								{pinned && <KeepIcon />}
+								<span>{label ?? "Herdr"}</span>
+								<KeyboardArrowDownIcon />
+							</strong>
+							{selected && (
+								<span className={s.path}>
+									{workspace?.label || selected.workspace_id}
+									<b>/</b>
+									{tab?.label || selected.tab_id}
+								</span>
+							)}
+						</span>
 					</button>
 					{selected && <Status pane={selected} />}
+					{next && (
+						<button
+							className={s.attention}
+							title={`${t("nextAgent")} · ${paneName(next)}`}
+							aria-label={t("nextAgent")}
+							type="button"
+							onClick={() => pick(next)}
+						>
+							<i />
+							{waiting.length}
+						</button>
+					)}
 					<IconButton label={t("search")} active={find} disabled={!selected} onClick={() => setFind(!find)}>
 						<SearchIcon />
 					</IconButton>
@@ -218,6 +298,27 @@ function Panel({ session, route }: Props) {
 						<MoreHorizIcon />
 					</IconButton>
 				</header>
+				{!rail && selected && fast.length > 0 && (
+					<section className={s.fast} aria-label={t("quickPanes")}>
+						{previous && (
+							<IconButton label={t("previousPane")} onClick={() => pick(previous)}>
+								<ReplyIcon />
+							</IconButton>
+						)}
+						{fast.map((p) => (
+							<button
+								type="button"
+								key={paneKey(p)}
+								onClick={() => pick(p)}
+								title={`${paneName(p)} · ${locationOf(p)}`}
+								data-state={p.agent_status}
+							>
+								{pins.includes(paneKey(p)) ? <KeepIcon /> : p.agent ? <SmartToyIcon /> : <TerminalIcon />}
+								<span>{paneName(p)}</span>
+							</button>
+						))}
+					</section>
+				)}
 				{(error || problem) && (
 					<div role="alert" className={s.alert}>
 						<span>{error || problem}</span>
@@ -236,13 +337,16 @@ function Panel({ session, route }: Props) {
 					<Terminal
 						key={`${selected.pane_id}/${key}`}
 						pane={selected}
-						{...{ size, wrap, find, copy, drafts, visible, enter, setEnter }}
-						disconnected={!!error || !!awaiting || busy === "create"}
+						{...{ size, wrap, find, copy, drafts, visible, enter, setEnter, files, insert, quoteRequest }}
+						disconnected={transitioning || !!error || !!awaiting || busy === "create" || busy === "manage"}
 						closeFind={() => setFind(false)}
 					/>
 				) : (
 					<div className={s.empty}>
-						<TerminalIcon />
+						<span className={s.mark}>
+							<HerdrMark />
+						</span>
+						{error && <span>{t("noAccess")}</span>}
 						<strong>
 							{error ? t("stale") : !body || awaiting ? t("connecting") : route.value ? t("gone") : t("empty")}
 						</strong>
@@ -277,87 +381,40 @@ function Panel({ session, route }: Props) {
 					{menu === "switch" ? (
 						sidebar
 					) : menu === "new" ? (
-						<Create pane={selected} onCancel={dismiss} submit={(payload) => void act(payload, true)} />
+						<Create
+							session={session}
+							key={key}
+							projectFolder={files.projectFolder}
+							pane={selected}
+							onCancel={dismiss}
+							submit={(payload) => void act(payload, true)}
+						/>
 					) : (
 						selected && (
-							<div className={s.pop} data-pop="">
-								<button
-									type="button"
-									disabled={unavailable}
-									onClick={() => void act({ tab: selected.tab_id }, false)}
-								>
-									<OpenInNewIcon />
-									{t("focusTab")}
-								</button>
-								{selected.agent && (
-									<button
-										type="button"
-										disabled={unavailable}
-										onClick={() => void act({ agent: selected.pane_id }, false)}
-									>
-										<SmartToyIcon />
-										{t("focusAgent")}
-									</button>
-								)}
-								<button
-									type="button"
-									disabled={unavailable}
-									onClick={() => void act({ workspace: selected.workspace_id }, false)}
-								>
-									<FolderIcon />
-									{t("focusWs")}
-								</button>
-								<hr />
-								<button
-									type="button"
-									onClick={async () => {
-										try {
-											await navigator.clipboard.writeText(copy.current);
-											setCopied(true);
-										} catch {
-											setProblem(t("copyFailed"));
-											dismiss();
-										}
-									}}
-								>
-									{copied ? <CheckIcon /> : <LayersIcon />}
-									{t(copied ? "copied" : "copy")}
-								</button>
-								<button type="button" aria-pressed={wrap} onClick={() => setWrap(!wrap)}>
-									<ViewAgendaIcon />
-									{t("wrap")}
-									{wrap && <CheckIcon />}
-								</button>
-								<div className={s.zoom}>
-									<button
-										type="button"
-										aria-label={t("zoomOut")}
-										disabled={size <= 10}
-										onClick={() => setSize(size - 1)}
-									>
-										A−
-									</button>
-									<span>{size}px</span>
-									<button
-										type="button"
-										aria-label={t("zoomIn")}
-										disabled={size >= 22}
-										onClick={() => setSize(size + 1)}
-									>
-										A+
-									</button>
-								</div>
-								<button
-									type="button"
-									onClick={() => {
-										refresh.current();
+							<PaneActions
+								key={key}
+								pane={selected}
+								{...{ snapshot, view, update, copied, dismiss, manage, pinned }}
+								disabled={unavailable}
+								togglePin={() => {
+									if (key) pin(key);
+									dismiss();
+								}}
+								focus={(payload) => void act(payload, false)}
+								refresh={() => {
+									refresh.current();
+									dismiss();
+								}}
+								copy={async () => {
+									try {
+										await navigator.clipboard.writeText(copy.current);
+										setCopied(true);
+									} catch {
+										setProblem(t("copyFailed"));
 										dismiss();
-									}}
-								>
-									<RefreshIcon />
-									{t("refresh")}
-								</button>
-							</div>
+									}
+								}}
+							/>
 						)
 					)}
 				</>
@@ -379,6 +436,7 @@ function Status({ pane }: { pane: HerdrPane }) {
 	);
 }
 function Navigator({
+	pins,
 	snapshot,
 	session,
 	selected,
@@ -386,6 +444,7 @@ function Navigator({
 	close,
 }: {
 	snapshot: HerdrSnapshot;
+	pins: string[];
 	session: string;
 	selected?: HerdrPane;
 	pick: (pane: HerdrPane) => void;
@@ -393,8 +452,16 @@ function Navigator({
 }) {
 	const { t } = useMessages(messages);
 	const [query, setQuery] = useState("");
-	const [scope, setScope] = useState<Scope>("all");
-	const groups = groupsOf(snapshot, session, scope, query);
+	const [scope, setScope] = useState<Scope | "pinned">("all");
+	const groups =
+		scope === "pinned"
+			? groupsOf(
+					{ ...snapshot, panes: snapshot.panes?.filter((p) => pins.includes(paneKey(p))) },
+					session,
+					"all",
+					query,
+				)
+			: groupsOf(snapshot, session, scope, query);
 	const search = useRef<HTMLInputElement>(null);
 	const id = selected?.pane_id;
 	const drawer = !!close;
@@ -444,8 +511,8 @@ function Navigator({
 				)}
 			</div>
 			<div className={s.scopes}>
-				{(["all", "mine", "attention"] as const).map((item) =>
-					item === "attention" && !blocked && scope !== item ? null : (
+				{(["all", "mine", "attention", "pinned"] as const).map((item) =>
+					((item === "attention" && !blocked) || (item === "pinned" && !pins.length)) && scope !== item ? null : (
 						<button
 							type="button"
 							key={item}
@@ -454,10 +521,12 @@ function Navigator({
 							aria-label={t(item)}
 							title={t(item)}
 						>
-							{item === "attention" ? (
+							{item === "pinned" ? (
+								<KeepIcon />
+							) : item === "attention" ? (
 								<>
-									<span className={s.waiting} />
-									{blocked ?? 0}
+									<i />
+									{t("attention")} <span>{blocked ?? 0}</span>
 								</>
 							) : (
 								t(item)
@@ -467,7 +536,20 @@ function Navigator({
 				)}
 			</div>
 			<div className={s.tree}>
-				{groups.length === 0 && <div className={s.none}>{t("noMatches")}</div>}
+				{groups.length === 0 && (
+					<div className={s.none}>
+						{scope === "pinned" && !pins.length ? t("noPinned") : t("noMatches")}
+						<button
+							type="button"
+							onClick={() => {
+								setQuery("");
+								setScope("all");
+							}}
+						>
+							{t("clearFilter")}
+						</button>
+					</div>
+				)}
 				{groups.map(({ workspace, rows }) => (
 					<div key={workspace.workspace_id} className={s.group}>
 						<div className={s.folder}>
@@ -488,9 +570,24 @@ function Navigator({
 										title={`${p.pane_id} · ${locationOf(p)}`}
 										onClick={() => pick(p)}
 									>
-										{p.agent ? <SmartToyIcon /> : <TerminalIcon />}
-										<span className={s.label}>{paneName(p)}</span>
-										{p.focused && <i className={s.focus} title={t("focused")} />}
+										<span className={s.tile} data-state={p.agent_status}>
+											{pins.includes(paneKey(p)) ? (
+												<KeepIcon />
+											) : p.agent ? (
+												<SmartToyIcon />
+											) : (
+												<TerminalIcon />
+											)}
+										</span>
+										<span className={s.label}>
+											<strong>{paneName(p)}</strong>
+											<span>{p.agent || locationOf(p).split("/").at(-1) || p.pane_id}</span>
+										</span>
+										{p.focused && (
+											<span className={s.focus} title={t("focused")}>
+												⌖
+											</span>
+										)}
 										<Status pane={p} />
 										{belongs(p, session) && <small>{t("mine")}</small>}
 									</button>
@@ -504,22 +601,26 @@ function Navigator({
 	);
 }
 function Create({
+	session,
+	projectFolder,
 	pane,
 	submit,
 	onCancel,
 }: {
 	pane?: HerdrPane;
+	projectFolder?: string;
+	session: string;
 	submit: (payload: Record<string, unknown>) => void;
 	onCancel: () => void;
 }) {
 	const { t } = useMessages(messages);
-	const [kind, setKind] = useState<"tab" | "workspace">();
+	const [kind, setKind] = useState<"tab" | "workspace" | "shell">();
 	const nameRef = useRef<HTMLInputElement>(null);
 	useLayoutEffect(() => {
 		if (kind) nameRef.current?.focus();
 	}, [kind]);
 	const [name, setName] = useState("");
-	const [cwd, setCwd] = useState(pane ? locationOf(pane) : "");
+	const [cwd, setCwd] = useState((pane && locationOf(pane)) || projectFolder || "");
 	return (
 		<div className={s.pop} data-pop="">
 			{kind ? (
@@ -528,6 +629,7 @@ function Create({
 						event.preventDefault();
 						submit({
 							kind,
+							...(kind === "shell" ? { session } : {}),
 							...(kind === "tab" ? { workspace: pane?.workspace_id } : {}),
 							label: name.trim() || undefined,
 							cwd: cwd.trim() || undefined,
@@ -535,11 +637,13 @@ function Create({
 					}}
 				>
 					<strong>{t(kind)}</strong>
+					{kind === "shell" && <span className={s.muted}>{t("shellHint")}</span>}
 					<input
 						aria-label={t("name")}
 						ref={nameRef}
 						placeholder={t("name")}
-						maxLength={256}
+						maxLength={kind === "shell" ? 32 : 256}
+						pattern={kind === "shell" ? "[a-z][a-z0-9_\\-]{0,31}" : undefined}
 						value={name}
 						onChange={(e) => setName(e.target.value)}
 					/>
@@ -547,6 +651,12 @@ function Create({
 						{t("directory")}
 						<input placeholder="/" maxLength={4096} value={cwd} onChange={(e) => setCwd(e.target.value)} />
 					</label>
+					{projectFolder && cwd !== projectFolder && (
+						<button type="button" title={projectFolder} onClick={() => setCwd(projectFolder)}>
+							<FolderIcon />
+							{t("projectFolder")}
+						</button>
+					)}
 					<div>
 						<button type="button" onClick={onCancel}>
 							{t("cancel")}
@@ -556,6 +666,16 @@ function Create({
 				</form>
 			) : (
 				<>
+					<button
+						type="button"
+						onClick={() => {
+							setKind("shell");
+							if (projectFolder) setCwd(projectFolder);
+						}}
+					>
+						<HerdrMark />
+						{t("shell")}
+					</button>
 					<button type="button" onClick={() => setKind("workspace")}>
 						<FolderIcon />
 						{t("workspace")}

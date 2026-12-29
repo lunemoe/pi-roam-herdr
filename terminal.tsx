@@ -1,13 +1,15 @@
 import {
 	ArrowDownwardIcon,
 	ArrowUpwardIcon,
+	ChatBubbleIcon,
 	CloseIcon,
 	CommandScope,
+	DescriptionIcon,
+	FolderOpenIcon,
 	HistoryIcon,
 	KeyboardIcon,
 	RefreshIcon,
 	SubdirectoryArrowRightIcon,
-	TerminalIcon,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { memo, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -17,9 +19,12 @@ import type { HerdrPane } from "./herdr-cli.ts";
 import { IconButton } from "./icon-button.tsx";
 import { inputQueue } from "./input-queue.ts";
 import { messages } from "./messages.ts";
-import { locationOf, paneKey } from "./navigation.ts";
+import { locationOf, paneKey, paneName } from "./navigation.ts";
+import { fileReferences } from "./output-path.ts";
 import s from "./panel.module.css";
 import { INPUT_PATH, PANE_PATH } from "./paths.ts";
+import type { useHerdrFiles } from "./pi-files.tsx";
+import { quoteText } from "./preferences.ts";
 import { useLive } from "./use-live.ts";
 import { postJson, usePoll } from "./use-poll.ts";
 
@@ -41,6 +46,9 @@ const KEY_BUTTONS: readonly (readonly [string, string])[] = [
 ];
 
 type Props = {
+	files: ReturnType<typeof useHerdrFiles>;
+	insert?: (text: string) => boolean;
+	quoteRequest: number;
 	pane: HerdrPane;
 	visible: boolean;
 	disconnected: boolean;
@@ -53,6 +61,12 @@ type Props = {
 	enter: boolean;
 	setEnter: (value: boolean) => void;
 };
+
+// Adjust foreground-only ANSI output for a paper background. Preserve explicit background pairs.
+function adaptiveStyle(style: React.CSSProperties | undefined) {
+	if (!style?.color || style.backgroundColor || !/^#[0-9a-f]{6}$/i.test(style.color)) return style;
+	return { ...style, color: `light-dark(oklch(from ${style.color} min(l,0.48) min(c,0.17) h),${style.color})` };
+}
 
 /** Paint rows as text nodes. Updating the draft or controls leaves the output selection alone. */
 const Output = memo(function Output({
@@ -79,7 +93,7 @@ const Output = memo(function Output({
 					<span key={i} data-hit={hit === i ? "current" : match ? "match" : undefined}>
 						{line.map((span, j) => (
 							// biome-ignore lint/suspicious/noArrayIndexKey: styled text runs have no identity across snapshots
-							<span key={j} style={span.style}>
+							<span key={j} style={adaptiveStyle(span.style)}>
 								{span.text}
 							</span>
 						))}
@@ -92,6 +106,9 @@ const Output = memo(function Output({
 });
 
 export function Terminal({
+	files,
+	insert,
+	quoteRequest,
 	pane,
 	visible,
 	disconnected,
@@ -214,7 +231,52 @@ export function Terminal({
 			queue.push({ keys: [name] });
 		}
 	}
-	const dir = locationOf(pane);
+	const dir = locationOf(pane) || files.projectFolder || "";
+	const [selection, setSelection] = useState("");
+	const [review, setReview] = useState<string>();
+	const [references, setReferences] = useState(false);
+	const preview = useRef<HTMLTextAreaElement>(null);
+	const refFiles = useMemo(
+		() => (files.openFile ? fileReferences(screen.plain.slice(-16384)).slice(-8) : []),
+		[screen.plain, files.openFile],
+	);
+	useLayoutEffect(() => {
+		if (!insert || !visible) return;
+		const changed = () => {
+			const sel = window.getSelection();
+			setSelection(
+				sel &&
+					!sel.isCollapsed &&
+					scroll.current?.contains(sel.anchorNode) &&
+					scroll.current.contains(sel.focusNode)
+					? sel.toString()
+					: "",
+			);
+		};
+		document.addEventListener("selectionchange", changed);
+		return () => document.removeEventListener("selectionchange", changed);
+	}, [insert, visible]);
+	function reviewQuote() {
+		setReview((selection || screen.plain.trimEnd().split("\n").slice(-24).join("\n")).slice(-12000));
+		setReferences(false);
+	}
+	const handled = useRef(quoteRequest);
+	useLayoutEffect(() => {
+		if (quoteRequest !== handled.current) {
+			handled.current = quoteRequest;
+			setReview((selection || screen.plain.trimEnd().split("\n").slice(-24).join("\n")).slice(-12000));
+			setReferences(false);
+		}
+	}, [quoteRequest, selection, screen.plain]);
+	const reviewing = review !== undefined && !!insert;
+	useLayoutEffect(() => {
+		if (!insert) setReview(undefined);
+	}, [insert]);
+	useLayoutEffect(() => {
+		if (reviewing) preview.current?.focus();
+	}, [reviewing]);
+	const overlay = reviewing || references;
+
 	const status =
 		disconnected || error
 			? "stale"
@@ -229,208 +291,327 @@ export function Terminal({
 							: "snapshot";
 	return (
 		<div className={s.terminal} data-direct={capturing}>
-			{find && (
-				<div className={s.find}>
-					<input
-						type="search"
-						ref={search}
-						value={query}
-						aria-label={t("search")}
-						placeholder={t("search")}
-						onChange={(e) => {
-							setQuery(e.target.value);
-							setMatch(0);
-						}}
-						onKeyDown={(event) => {
-							if (event.nativeEvent.isComposing) return;
-							if (event.key === "Enter") step(event.shiftKey ? -1 : 1);
-							if (event.key === "Escape") {
-								event.stopPropagation();
-								closeFind();
-							}
-						}}
-					/>
-					<span>
-						{hits.length ? index + 1 : 0}/{hits.length}
-					</span>
-					<IconButton label={t("previous")} disabled={!hits.length} onClick={() => step(-1)}>
-						<ArrowUpwardIcon />
-					</IconButton>
-					<IconButton label={t("next")} disabled={!hits.length} onClick={() => step(1)}>
-						<ArrowDownwardIcon />
-					</IconButton>
-					<IconButton label={t("close")} onClick={closeFind}>
-						<CloseIcon />
-					</IconButton>
-				</div>
-			)}
-			{(error || failure) && (
-				<div className={s.alert} role="alert">
-					<span>
-						{failure || error} {failure && t("delivery")}
-					</span>
-					<button
-						type="button"
-						onClick={() => {
-							queue.resume();
-							setFailure("");
-							refresh.current();
-						}}
-					>
-						{failure ? t("resume") : t("retry")}
-					</button>
-				</div>
-			)}
-			<div className={s.viewport}>
-				<pre
-					ref={scroll}
-					data-stream={showLive}
-					onWheel={(e) => {
-						if (showLive && e.deltaY < 0 && e.currentTarget.scrollTop === 0 && !frozen) {
-							setHistory(true);
-						}
-					}}
-					title={t("direct")}
-					className={s.output}
-					data-output=""
-					data-wrap={wrap}
-					style={{ fontSize: size }}
-					onScroll={({ currentTarget: el }) => {
-						if (term || (!live && !body)) return;
-						const far = el.scrollHeight - el.clientHeight - el.scrollTop > 24;
-						setFrozen(far ? screen : undefined);
-					}}
-					onPointerDown={() => {
-						if (!disabled && !term && screen.plain) setFrozen(screen);
-					}}
-					onClick={() => {
-						if (disabled || !window.getSelection()?.isCollapsed) return;
-						jump();
-						direct.current?.focus({ preventScroll: true });
-					}}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" && !disabled) direct.current?.focus();
-					}}
-				>
-					{screen.plain || showLive ? (
-						<Output screen={screen} term={term} hit={hit} />
-					) : (
-						<span className={s.muted}>{body ? t("noOutput") : t("connecting")}</span>
-					)}
-				</pre>
-				<CommandScope keeps="control-keys">
-					<DirectInput
-						field={direct}
-						disabled={disabled}
-						onFocusChange={setCapturing}
-						send={(input) => {
-							if (!disabled) {
-								jump();
-								queue.push(input);
-							}
-						}}
-						multiline={(text) => {
-							changeDraft(draft + text);
-							composer.current?.focus();
-						}}
-					/>
-				</CommandScope>
-				{(frozen !== undefined || history) && !term && (
-					<button type="button" className={s.latest} onClick={jump}>
-						<ArrowDownwardIcon />
-						{t("latest")}
-					</button>
+			<div className={s.surface} inert={overlay}>
+				{find && (
+					<div className={s.find}>
+						<input
+							type="search"
+							ref={search}
+							value={query}
+							aria-label={t("search")}
+							placeholder={t("search")}
+							onChange={(e) => {
+								setQuery(e.target.value);
+								setMatch(0);
+							}}
+							onKeyDown={(event) => {
+								if (event.nativeEvent.isComposing) return;
+								if (event.key === "Enter") step(event.shiftKey ? -1 : 1);
+								if (event.key === "Escape") {
+									event.stopPropagation();
+									closeFind();
+								}
+							}}
+						/>
+						<span>
+							{hits.length ? index + 1 : 0}/{hits.length}
+						</span>
+						<IconButton label={t("previous")} disabled={!hits.length} onClick={() => step(-1)}>
+							<ArrowUpwardIcon />
+						</IconButton>
+						<IconButton label={t("next")} disabled={!hits.length} onClick={() => step(1)}>
+							<ArrowDownwardIcon />
+						</IconButton>
+						<IconButton label={t("close")} onClick={closeFind}>
+							<CloseIcon />
+						</IconButton>
+					</div>
 				)}
-			</div>
-			<div className={s.meta}>
-				<span className={s.signal} data-offline={disabled} title={t(status)} />
-				<span>{t(status)}</span>
-				<code>{id}</code>
-				<span className={s.cwd} title={dir}>
-					{dir}
-				</span>
-				{capturing && <span className={s.direct}>{t("direct")}</span>}
-				{live ? (
-					<IconButton
-						label={t("history")}
-						active={history}
-						onClick={() => {
-							if (history) jump();
-							else {
-								setFrozen(undefined);
+				{(error || failure) && (
+					<div className={s.alert} role="alert">
+						<span>
+							{failure || error} {failure && t("delivery")}
+						</span>
+						<button
+							type="button"
+							onClick={() => {
+								queue.resume();
+								setFailure("");
+								refresh.current();
+							}}
+						>
+							{failure ? t("resume") : t("retry")}
+						</button>
+					</div>
+				)}
+				<div className={s.viewport}>
+					<pre
+						ref={scroll}
+						data-stream={showLive}
+						onWheel={(e) => {
+							if (showLive && e.deltaY < 0 && e.currentTarget.scrollTop === 0 && !frozen) {
 								setHistory(true);
 							}
 						}}
+						title={t("direct")}
+						className={s.output}
+						data-output=""
+						data-wrap={wrap}
+						style={{ fontSize: size }}
+						onScroll={({ currentTarget: el }) => {
+							if (term || (!live && !body)) return;
+							const far = el.scrollHeight - el.clientHeight - el.scrollTop > 24;
+							setFrozen(far ? screen : undefined);
+						}}
+						onPointerDown={() => {
+							if (!disabled && !term && screen.plain) setFrozen(screen);
+						}}
+						onClick={() => {
+							if (disabled || !window.getSelection()?.isCollapsed) return;
+							jump();
+							direct.current?.focus({ preventScroll: true });
+						}}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" && !disabled) direct.current?.focus();
+						}}
 					>
-						<HistoryIcon />
-					</IconButton>
-				) : (
-					<IconButton label={t("refreshOutput")} onClick={() => refresh.current()}>
-						<RefreshIcon />
-					</IconButton>
-				)}
-			</div>
-			{keys && (
-				<div className={s.keys}>
-					{KEY_BUTTONS.map(([name, label]) => (
-						<button
-							type="button"
+						{screen.plain || showLive ? (
+							<Output screen={screen} term={term} hit={hit} />
+						) : (
+							<span className={s.muted}>{body ? t("noOutput") : t("connecting")}</span>
+						)}
+					</pre>
+					<CommandScope keeps="control-keys">
+						<DirectInput
+							field={direct}
 							disabled={disabled}
-							key={name}
-							aria-label={label}
-							onPointerDown={(e) => e.preventDefault()}
+							onFocusChange={setCapturing}
+							send={(input) => {
+								if (!disabled) {
+									jump();
+									queue.push(input);
+								}
+							}}
+							multiline={(text) => {
+								changeDraft(draft + text);
+								composer.current?.focus();
+							}}
+						/>
+					</CommandScope>
+					{selection && insert && (
+						<button
+							className={s.quoteSelection}
+							type="button"
+							onMouseDown={(e) => e.preventDefault()}
+							onClick={reviewQuote}
+						>
+							<ChatBubbleIcon />
+							{t("quoteSelected")}
+						</button>
+					)}
+					{(frozen !== undefined || history) && !term && !selection && (
+						<button type="button" className={s.latest} onClick={jump}>
+							<ArrowDownwardIcon />
+							{t("latest")}
+						</button>
+					)}
+				</div>
+				<div className={s.meta}>
+					<span className={s.signal} data-offline={disabled} title={t(status)} />
+					<span>{t(status)}</span>
+					<code>{id}</code>
+					{files.openFolder ? (
+						<button
+							className={s.cwd}
+							type="button"
+							aria-label={t("openFolder")}
+							title={dir}
+							onClick={files.openFolder}
+						>
+							<FolderOpenIcon />
+							<span>{dir.split("/").filter(Boolean).at(-1) || dir}</span>
+						</button>
+					) : (
+						<span className={s.cwd} title={dir}>
+							{dir}
+						</span>
+					)}
+					{refFiles.length > 0 && (
+						<IconButton label={t("openFile")} onClick={() => setReferences(true)}>
+							<DescriptionIcon />
+						</IconButton>
+					)}
+					{insert && (
+						<button
+							className={s.quoteButton}
+							type="button"
+							title={t("quote")}
+							aria-label={t("quote")}
+							disabled={!screen.plain.trim()}
+							onClick={reviewQuote}
+						>
+							<ChatBubbleIcon />
+							<span>{t("quote")}</span>
+						</button>
+					)}
+					{capturing && <span className={s.direct}>{t("direct")}</span>}
+					{live ? (
+						<IconButton
+							label={t("history")}
+							active={history}
 							onClick={() => {
-								key(name);
-								if (capturing) direct.current?.focus({ preventScroll: true });
+								if (history) jump();
+								else {
+									setFrozen(undefined);
+									setHistory(true);
+								}
 							}}
 						>
-							{label}
-						</button>
-					))}
+							<HistoryIcon />
+						</IconButton>
+					) : (
+						<IconButton label={t("refreshOutput")} onClick={() => refresh.current()}>
+							<RefreshIcon />
+						</IconButton>
+					)}
 				</div>
-			)}
-			<div className={s.compose}>
-				<IconButton label={t("keys")} active={keys} onClick={() => setKeys(!keys)}>
-					<KeyboardIcon />
-				</IconButton>
-				<div className={s.field}>
-					<TerminalIcon />
-					<textarea
-						ref={composer}
-						rows={Math.min(4, draft.split("\n").length)}
-						aria-label={t("composer")}
-						title={t("multiline")}
-						placeholder={t("composer")}
-						value={draft}
-						spellCheck={false}
-						autoCapitalize="off"
-						autoComplete="off"
-						readOnly={sending}
-						onChange={(e) => changeDraft(e.target.value)}
-						onKeyDown={(e) => {
-							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-								e.preventDefault();
-								e.stopPropagation();
-								if (!draft && enter && !e.repeat) key("enter");
-								else submit();
-							}
-						}}
-					/>
-					<IconButton label={t("enterAfter")} active={enter} onClick={() => setEnter(!enter)}>
-						<SubdirectoryArrowRightIcon />
+				{keys && (
+					<div className={s.keys}>
+						{KEY_BUTTONS.map(([name, label]) => (
+							<button
+								type="button"
+								disabled={disabled}
+								key={name}
+								aria-label={label}
+								onPointerDown={(e) => e.preventDefault()}
+								onClick={() => {
+									key(name);
+									if (capturing) direct.current?.focus({ preventScroll: true });
+								}}
+							>
+								{label}
+							</button>
+						))}
+					</div>
+				)}
+				<div className={s.compose} data-enter={enter}>
+					<IconButton label={t("keys")} active={keys} onClick={() => setKeys(!keys)}>
+						<KeyboardIcon />
 					</IconButton>
-					<button
-						className={s.submit}
-						type="button"
-						disabled={sending || disabled || !draft}
-						onClick={submit}
-						aria-label={t(enter ? "send" : "insert")}
-						title={t(enter ? "send" : "insert")}
-					>
-						{sending ? "…" : enter ? <ArrowUpwardIcon /> : t("insert")}
-					</button>
+					<div className={s.field}>
+						<textarea
+							ref={composer}
+							rows={Math.min(4, draft.split("\n").length)}
+							aria-label={t("composer")}
+							title={t("multiline")}
+							placeholder={t("cmdHint")}
+							value={draft}
+							spellCheck={false}
+							autoCapitalize="off"
+							autoComplete="off"
+							readOnly={sending}
+							onChange={(e) => changeDraft(e.target.value)}
+							onKeyDown={(e) => {
+								if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+									e.preventDefault();
+									e.stopPropagation();
+									if (!draft && enter && !e.repeat) key("enter");
+									else submit();
+								}
+							}}
+						/>
+						<IconButton label={t("enterAfter")} active={enter} onClick={() => setEnter(!enter)}>
+							<SubdirectoryArrowRightIcon />
+						</IconButton>
+						<button
+							className={s.submit}
+							type="button"
+							disabled={sending || disabled || !draft}
+							onClick={submit}
+							aria-label={t(enter ? "send" : "insert")}
+							title={t(enter ? "send" : "insert")}
+						>
+							{sending ? "…" : enter ? <ArrowUpwardIcon /> : t("insert")}
+						</button>
+					</div>
 				</div>
 			</div>
+			{overlay && (
+				// biome-ignore lint/a11y/noStaticElementInteractions: Escape from the review controls dismisses their containing sheet.
+				<div
+					className={s.overlay}
+					role="presentation"
+					onKeyDown={(event) => {
+						if (event.key === "Escape") {
+							event.stopPropagation();
+							setReview(undefined);
+							setReferences(false);
+						}
+					}}
+				>
+					<button
+						type="button"
+						tabIndex={-1}
+						className={s.scrim}
+						aria-label={t("close")}
+						onClick={() => {
+							setReview(undefined);
+							setReferences(false);
+						}}
+					/>
+					{reviewing ? (
+						<form
+							className={s.review}
+							onSubmit={(e) => {
+								e.preventDefault();
+								if (review.trim() && insert(quoteText(paneName(pane), id, review))) setReview(undefined);
+							}}
+						>
+							<strong>
+								<ChatBubbleIcon />
+								{t("quote")} · {paneName(pane)}
+							</strong>
+							<p>{t("quoteHint")}</p>
+							<textarea
+								value={review}
+								aria-label={t("output")}
+								ref={preview}
+								onChange={(e) => setReview(e.target.value)}
+								spellCheck={false}
+							/>
+							<div>
+								<button type="button" onClick={() => setReview(undefined)}>
+									{t("cancel")}
+								</button>
+								<button type="submit" disabled={!review.trim()}>
+									{t("addDraft")}
+								</button>
+							</div>
+						</form>
+					) : (
+						<div className={s.review}>
+							<strong>{t("openFile")}</strong>
+							{refFiles.map(({ path, line }) => (
+								<button
+									type="button"
+									key={`${path}:${line}`}
+									onClick={() => {
+										setReferences(false);
+										files.openFile?.(path, line);
+									}}
+								>
+									<DescriptionIcon />
+									{path}
+									{line && `:${line}`}
+								</button>
+							))}
+							<button type="button" onClick={() => setReferences(false)}>
+								{t("cancel")}
+							</button>
+						</div>
+					)}
+				</div>
+			)}
 		</div>
 	);
 }
