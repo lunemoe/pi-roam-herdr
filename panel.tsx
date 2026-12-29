@@ -50,6 +50,8 @@ function Panel({ session, conversation, route }: Props) {
 	const { size, wrap, theme } = view;
 	const [hide, setHide] = useState(false);
 	const [menu, setMenu] = useState<"switch" | "new" | "more">();
+	const menuButton = useRef<HTMLElement | null>(null);
+	const titleButton = useRef<HTMLButtonElement>(null);
 	const [busy, setBusy] = useState<"focus" | "create" | "manage">();
 	const [problem, setProblem] = useState("");
 	const [find, setFind] = useState(false);
@@ -58,11 +60,13 @@ function Panel({ session, conversation, route }: Props) {
 	useLayoutEffect(() => {
 		if (menu && menu !== "switch") root.current?.querySelector<HTMLElement>("[data-pop] button")?.focus();
 	}, [menu]);
-	const trigger = useRef<HTMLElement | null>(null);
+
 	useLayoutEffect(() => {
 		const node = root.current;
 		if (!node) return;
-		const resize = new ResizeObserver(([entry]) => setCompact(entry.contentRect.width < 700));
+		const resize = new ResizeObserver(([entry]) => {
+			setCompact(entry.contentRect.width < 700);
+		});
 		resize.observe(node);
 		const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
 		observer.observe(node);
@@ -83,9 +87,11 @@ function Panel({ session, conversation, route }: Props) {
 	const returnToChat = useReturnToChat();
 	const [quoteRequest, requestQuote] = useState(0);
 	const waiting = panes.filter((p) => p.agent_status === "blocked");
+	const ownWaiting = waiting.filter((p) => belongs(p, session));
+	const queue = [...ownWaiting, ...waiting.filter((p) => !ownWaiting.includes(p))];
 	const next =
-		waiting.find((p) => p !== selected && panes.indexOf(p) > panes.indexOf(selected!)) ??
-		waiting.find((p) => p !== selected);
+		queue.find((p) => p !== selected && queue.indexOf(p) > queue.indexOf(selected!)) ??
+		queue.find((p) => p !== selected);
 	const fast = selected ? shortcuts(panes, selected, session, pinKeys, recent) : [];
 	const previous = recent.map((id) => panes.find((p) => paneKey(p) === id)).find((p) => p && p !== selected);
 	const pinned = !!key && pinKeys.includes(key);
@@ -129,16 +135,22 @@ function Panel({ session, conversation, route }: Props) {
 		if ((rail && menu === "switch") || (!selected && menu === "more")) setMenu(undefined);
 	}, [rail, menu, selected]);
 	function toggle(next: typeof menu) {
-		trigger.current = document.activeElement as HTMLElement;
+		menuButton.current = document.activeElement as HTMLElement;
 		setProblem("");
 		setMenu(menu === next ? undefined : next);
 	}
-	function dismiss() {
+	function closeMenu(focus: "button" | "title" | "none" = "button") {
 		setMenu(undefined);
-		requestAnimationFrame(() => trigger.current?.focus());
+		requestAnimationFrame(() => {
+			if (focus === "title") titleButton.current?.focus();
+			else if (focus === "button") menuButton.current?.focus();
+		});
+	}
+	function dismiss() {
+		closeMenu("button");
 	}
 	function pick(p: HerdrPane) {
-		setMenu(undefined);
+		closeMenu("title");
 		setAwaiting(undefined);
 		setProblem("");
 		setFind(false);
@@ -148,7 +160,7 @@ function Panel({ session, conversation, route }: Props) {
 		const from = key;
 		setProblem("");
 		setBusy(create ? "create" : "focus");
-		setMenu(undefined);
+		closeMenu("none");
 		try {
 			const result = await postJson(
 				create ? CREATE_PATH : FOCUS_PATH,
@@ -178,15 +190,16 @@ function Panel({ session, conversation, route }: Props) {
 		if (!selected?.terminal_id || unavailable) return;
 		setBusy("manage");
 		setProblem("");
-		if (payload.action !== "resize") setMenu(undefined);
+		if (payload.action !== "resize") closeMenu(payload.action === "close" ? "title" : "none");
 		try {
 			await postJson(MANAGE_PATH, { ...payload, pane: selected.pane_id, terminal: selected.terminal_id });
 			if (key && (payload.action === "close" || payload.action === "move"))
 				setChanged({ id: key, tab: selected.tab_id, closed: payload.action === "close" });
 			if (payload.action === "close" && key && pinned) pin(key);
+			if (payload.action === "resize") closeMenu("button");
 			refresh.current();
 		} catch (err) {
-			setMenu(undefined);
+			closeMenu("button");
 			setProblem(err instanceof Error ? err.message : String(err));
 		} finally {
 			setBusy(undefined);
@@ -244,6 +257,7 @@ function Panel({ session, conversation, route }: Props) {
 					)}
 					<button
 						type="button"
+						ref={titleButton}
 						className={s.title}
 						aria-label={t("switchPane")}
 						aria-expanded={menu === "switch"}
@@ -270,9 +284,10 @@ function Panel({ session, conversation, route }: Props) {
 					{next && (
 						<button
 							className={s.attention}
-							title={`${t("nextAgent")} · ${paneName(next)}`}
-							aria-label={t("nextAgent")}
+							title={`${t("nextAgent")} · ${paneName(next)}${ownWaiting.length ? ` · ${t("ownShells")} ${ownWaiting.length}` : ""}`}
+							aria-label={`${t("nextAgent")}${ownWaiting.length ? `, ${ownWaiting.length} ${t("ownShells")}` : ""}`}
 							type="button"
+							data-own={ownWaiting.length ? "true" : undefined}
 							onClick={() => pick(next)}
 						>
 							<i />
@@ -284,7 +299,8 @@ function Panel({ session, conversation, route }: Props) {
 					</IconButton>
 					<IconButton
 						label={t("newMenu")}
-						active={menu === "new"}
+						popup="menu"
+						expanded={menu === "new"}
 						disabled={unavailable}
 						onClick={() => toggle("new")}
 					>
@@ -292,7 +308,8 @@ function Panel({ session, conversation, route }: Props) {
 					</IconButton>
 					<IconButton
 						label={t("more")}
-						active={menu === "more"}
+						popup="menu"
+						expanded={menu === "more"}
 						disabled={!selected}
 						onClick={() => toggle("more")}
 					>
@@ -320,7 +337,7 @@ function Panel({ session, conversation, route }: Props) {
 						))}
 					</section>
 				)}
-				{(error || problem) && (
+				{(problem || (error && selected)) && (
 					<div role="alert" className={s.alert}>
 						<span>{error || problem}</span>
 						<button
@@ -343,7 +360,8 @@ function Panel({ session, conversation, route }: Props) {
 						closeFind={() => setFind(false)}
 					/>
 				) : (
-					<div className={s.empty}>
+					<div className={s.empty} data-loading={!body && !error ? "true" : undefined}>
+						{!body && !error && <span className={s.loadingBar} aria-hidden="true" />}
 						<span className={s.mark}>
 							<HerdrMark />
 						</span>
@@ -405,7 +423,7 @@ function Panel({ session, conversation, route }: Props) {
 								focus={(payload) => void act(payload, false)}
 								refresh={() => {
 									refresh.current();
-									dismiss();
+									closeMenu("button");
 								}}
 							/>
 						)
@@ -510,6 +528,7 @@ function Navigator({
 							type="button"
 							key={item}
 							aria-pressed={scope === item}
+							data-scope={item}
 							onClick={() => setScope(item)}
 							aria-label={t(item)}
 							title={t(item)}

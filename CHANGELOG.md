@@ -1,3 +1,30 @@
+## [0.6.0]
+
+### Added
+
+- Make the Herdr pane easier to read and control at every size:
+  - Add a history toolbar with the line count, active match count, **Quote filtered** (or **Quote** for the visible history) and **Clear history filter**. Quoting from history uses the filtered lines and keeps the reviewed draft path.
+  - Mark selection and filtered-history quotes with line counts, and show a paused/frozen ring while history or scrolled output is being read.
+  - Add own-session versus other-pane attention context: the composer badge prefers this session's blocked shells and names the own-shell count; the pane header badge counts own waiting agents and **Needs input** groups them.
+  - Give menu triggers real popup/expanded semantics, return focus to the title after picking a pane, keep focus on the trigger for other closes, and announce the loading state with a subtle progress bar.
+  - Show the connection state as live, paused, history, snapshot or offline with matching dot and label colour, and keep errors actionable with an error icon, retry or resume.
+  - Raise small-text legibility (12px hints, 11px metadata floor), enlarge coarse-pointer touch targets, and keep labels visible under 390px without hiding **Quote in Pi**.
+  - Respect `prefers-reduced-motion` for transitions, drawer/popover reveals and the loading bar.
+
+### Changed
+
+- `useHerdrPresence` now returns `ownBlocked` and `otherBlocked` alongside `blocked` and `ready`, and retries the shared poll while signed out.
+- The panel's own waiting-agent jump prefers this session's blocked shell when several agents need input, and its title exposes the own-shell count.
+- The composer attention badge shows the own-shell count in its tooltip and opens the first own blocked pane before other panes.
+- The history quote action is labelled **Quote** when no filter is active, and **Quote filtered** only while a find term is active.
+- The Pi hand-off quote action stays visible at narrow widths by hiding the pane code chip instead of its label.
+
+### Fixed
+
+- Avoid a duplicate header error when the pane list fails to load and no pane is selected.
+- Restore focus to the invoking button when closing popovers with Escape, and keep the title as the focus target after choosing a pane.
+- Keep the sync chip accurate for paused, history, snapshot and offline states instead of colouring every non-offline state as live.
+
 ## [0.5.2]
 
 ### Added

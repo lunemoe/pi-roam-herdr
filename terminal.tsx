@@ -5,10 +5,11 @@ import {
 	CloseIcon,
 	CommandScope,
 	DescriptionIcon,
+	DraftIcon,
+	ErrorIcon,
 	FolderOpenIcon,
 	HistoryIcon,
 	KeyboardIcon,
-	LayersIcon,
 	RefreshIcon,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
@@ -227,10 +228,12 @@ export function Terminal({
 		document.addEventListener("selectionchange", changed);
 		return () => document.removeEventListener("selectionchange", changed);
 	}, [insert, visible]);
-	function reviewQuote() {
+	function reviewQuote(fromHistory = false) {
 		setReview({
 			kind: "quote",
-			text: (selection || screen.plain.trimEnd().split("\n").slice(-24).join("\n")).slice(-12000),
+			text: (
+				selection || (fromHistory ? historyText : screen.plain.trimEnd().split("\n").slice(-24).join("\n"))
+			).slice(-12000),
 		});
 		setReferences(false);
 	}
@@ -252,6 +255,12 @@ export function Terminal({
 	useLayoutEffect(() => {
 		if (reviewing) preview.current?.focus();
 	}, [reviewing]);
+	const historyText = useMemo(() => {
+		const lines = screen.plain.trimEnd().split("\n");
+		const filtered = term ? lines.filter((line) => line.toLowerCase().includes(term)) : lines;
+		return filtered.join("\n").slice(-12000);
+	}, [screen.plain, term]);
+	const selectedLines = selection ? selection.split("\n").length : 0;
 	const overlay = reviewing || references;
 
 	const status =
@@ -267,7 +276,11 @@ export function Terminal({
 							? "history"
 							: "snapshot";
 	return (
-		<div className={s.terminal} data-direct={capturing}>
+		<div
+			className={s.terminal}
+			data-direct={capturing}
+			data-frozen={frozen !== undefined && !term ? "true" : undefined}
+		>
 			<div className={s.surface} inert={overlay}>
 				{find && (
 					<div className={s.find}>
@@ -304,6 +317,23 @@ export function Terminal({
 						</IconButton>
 					</div>
 				)}
+				{history && (
+					<div className={s.historyBar}>
+						<HistoryIcon />
+						<span>
+							{t("historyLines").replace("%d", String(screen.plain ? screen.plain.split("\n").length : 0))}
+						</span>
+						{term && <span>· {hits.length}</span>}
+						{insert && (
+							<button type="button" disabled={!historyText.trim()} onClick={() => reviewQuote(true)}>
+								{term ? t("quoteHistory") : t("quote")}
+							</button>
+						)}
+						<button type="button" onClick={jump}>
+							{t("clearHistory")}
+						</button>
+					</div>
+				)}
 				{notice && (
 					<output className={s.alert}>
 						<span>{notice}</span>
@@ -314,6 +344,7 @@ export function Terminal({
 				)}
 				{(error || failure) && (
 					<div className={s.alert} role="alert">
+						<ErrorIcon />
 						<span>
 							{failure || error} {failure && t("delivery")}
 						</span>
@@ -388,23 +419,27 @@ export function Terminal({
 						<button
 							className={s.quoteSelection}
 							type="button"
+							onPointerDown={(e) => e.preventDefault()}
 							onMouseDown={(e) => e.preventDefault()}
-							onClick={reviewQuote}
+							onClick={() => reviewQuote()}
 						>
 							<ChatBubbleIcon />
 							{t("quoteSelected")}
+							{selectedLines > 1 && <small>{t("selectionLines").replace("%d", String(selectedLines))}</small>}
 						</button>
 					)}
 					{(frozen !== undefined || history) && !term && !selection && (
-						<button type="button" className={s.latest} onClick={jump}>
+						<button type="button" className={s.latest} onClick={() => jump()}>
 							<ArrowDownwardIcon />
 							{t("latest")}
 						</button>
 					)}
 				</div>
 				<div className={s.meta}>
-					<span className={s.signal} data-offline={disabled} title={t(status)} />
-					<span>{t(status)}</span>
+					<span className={s.signal} data-offline={disabled} data-state={status} title={t(status)} />
+					<span className={s.sync} data-state={status}>
+						{t(status)}
+					</span>
 					<code>{id}</code>
 					{files.openFolder ? (
 						<button
@@ -434,7 +469,7 @@ export function Terminal({
 							title={t("quote")}
 							aria-label={t("quote")}
 							disabled={!screen.plain.trim()}
-							onClick={reviewQuote}
+							onClick={() => reviewQuote()}
 						>
 							<ChatBubbleIcon />
 							<span>{t("quote")}</span>
@@ -462,7 +497,7 @@ export function Terminal({
 							}
 						}}
 					>
-						<LayersIcon />
+						<DraftIcon />
 					</IconButton>
 					{live ? (
 						<IconButton

@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "zero.herdr",
-	"version": "0.5.2",
+	"version": "0.6.0",
 	"title": "Herdr",
 	"description": "See and drive Herdr workspaces, panes and agents from Pi Roam, and keep persistent shells in Herdr panes."
 }

@@ -357,6 +357,14 @@ describe("the Herdr pane", () => {
 		assert.equal(getComputedStyle(document.querySelector("[data-herdr]")!).colorScheme, "dark");
 		await page.user.click(button("Light"));
 		assert.equal(getComputedStyle(document.querySelector("[data-herdr]")!).colorScheme, "light");
+		await page.user.keyboard("{Escape}");
+		await page.user.click(button("Next waiting agent"));
+		await waitFor(() => assert.equal(document.querySelector("code")?.textContent, "w1:p3"));
+		await page.user.click(button("Switch pane"));
+		await page.user.click(button("Needs input"));
+		await waitFor(() => assert.match(document.querySelector("nav")?.textContent ?? "", /Test runner/));
+		await page.user.keyboard("{Escape}");
+		await waitFor(() => assert.equal(document.querySelector("nav"), null));
 		assert.equal(posts.length, 0);
 	});
 	it("renames the visible shell, cancels a close, then confirms it and leaves input disconnected", async () => {
@@ -426,6 +434,30 @@ describe("the Herdr pane", () => {
 		await page.user.click(button("Copy output"));
 		await page.user.click(button("Refresh output"));
 		await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes("npm test")), WAIT);
+	});
+	it("shows a history toolbar with a filtered quote path and clears history", async () => {
+		const { page } = await herdrPage();
+		const button = (name: string) => page.screen.getByRole("button", { name });
+		await page.user.click(button("Needs input"));
+		await page.user.click(page.screen.getByRole("button", { name: /w1:p3/ }));
+		await waitFor(
+			() => assert.ok(document.querySelector("pre[data-stream=true]")?.textContent?.includes("Build\nFinished")),
+			WAIT,
+		);
+		await page.user.click(button("History"));
+		await page.user.click(button("Find in output"));
+		await page.user.keyboard("ready");
+		await waitFor(
+			() => assert.ok(document.querySelector("[data-herdr-host]")?.textContent?.includes("Quote filtered")),
+			WAIT,
+		);
+		await page.user.click(button("Quote filtered"));
+		const preview = page.screen.getByRole("textbox", { name: "Output" }) as HTMLTextAreaElement;
+		assert.match(preview.value, /ready/);
+		assert.doesNotMatch(preview.value, /Finished/);
+		await page.user.click(button("Cancel"));
+		await page.user.click(button("Clear history filter"));
+		await waitFor(() => assert.equal(document.querySelector("[class*=historyBar]"), null), WAIT);
 	});
 });
 

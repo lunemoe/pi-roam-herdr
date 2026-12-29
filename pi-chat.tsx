@@ -72,10 +72,12 @@ export function ComposerHerdr(props: ComposerButtonProps) {
 			notify();
 		};
 	}, [key, props]);
-	const presence = useHerdrPresence();
+	const presence = useHerdrPresence(props.where.session ?? "");
 	if (!key || !side) return null;
 	const blocked = presence.blocked.length;
-	const title = blocked ? `${t("openHerdr")} · ${t("attention")} ${blocked}` : t("openHerdr");
+	const title = blocked
+		? `${t("openHerdr")} · ${t("attention")} ${blocked}${presence.ownBlocked.length ? ` · ${t("ownShells")} ${presence.ownBlocked.length}` : ""}`
+		: t("openHerdr");
 	return (
 		<button
 			type="button"
@@ -83,9 +85,10 @@ export function ComposerHerdr(props: ComposerButtonProps) {
 			title={title}
 			aria-label={t("openHerdr")}
 			data-herdr-attention={blocked || undefined}
+			data-herdr-own-attention={presence.ownBlocked.length || undefined}
 			onClick={() => {
-				// Clicking the waiting badge should land on a blocked pane, not just the default session shell.
-				const waiting = presence.blocked[0];
+				// Clicking the waiting badge prefers this session's own blocked shell before other panes.
+				const waiting = presence.ownBlocked[0] ?? presence.blocked[0];
 				side.open(HerdrPane, blocked && waiting ? waiting.terminal_id || waiting.pane_id : undefined);
 			}}
 		>

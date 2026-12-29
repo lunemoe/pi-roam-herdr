@@ -7,12 +7,16 @@ export function IconButton({
 	onClick,
 	disabled,
 	title,
+	popup,
+	expanded,
 }: {
 	label: string;
 	children: ReactNode;
 	active?: boolean;
 	disabled?: boolean;
 	title?: string;
+	popup?: "menu" | "listbox" | "dialog";
+	expanded?: boolean;
 	onClick: () => void;
 }) {
 	return (
@@ -22,7 +26,9 @@ export function IconButton({
 			aria-label={label}
 			title={title ?? label}
 			disabled={disabled}
-			aria-pressed={active}
+			aria-pressed={popup === undefined ? active : undefined}
+			aria-haspopup={popup}
+			aria-expanded={popup === undefined ? undefined : expanded}
 			onClick={onClick}
 		>
 			{children}
