@@ -52,3 +52,9 @@ export const RECHECK_PATH = herdrPlugin.route("recheck");
 
 /** POST { pane, terminal, action: "take" | "release" }. */
 export const CONTROL_PATH = herdrPlugin.route("control");
+
+/** Owner-only GET lists managed dev services; POST starts, stops, restarts, attaches or closes previews and forgets. */
+export const SERVICES_PATH = herdrPlugin.route("services");
+
+/** Owner-only GET returns the tail of one managed dev service's private log. */
+export const SERVICE_LOG_PATH = herdrPlugin.route("services-log");

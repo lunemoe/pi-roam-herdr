@@ -57,6 +57,8 @@ import {
 	PANE_PATH,
 	RECHECK_PATH,
 	RUNS_PATH,
+	SERVICE_LOG_PATH,
+	SERVICES_PATH,
 	STATE_PATH,
 } from "./paths.ts";
 import { herdrPlugin } from "./plugin.ts";
@@ -64,6 +66,7 @@ import { ProjectLayouts } from "./project-settings.ts";
 import { ownerRecheck } from "./recheck-ops.ts";
 import { listRechecks } from "./recheck-store.ts";
 import { interruptibleRun, latestRunSummary, recentRuns } from "./runner.ts";
+import { listServices, serviceAction, serviceLog } from "./service-api.ts";
 import { HerdrActivity, HerdrAppearance, HerdrNotify, HerdrPins } from "./settings.ts";
 import { isShellName } from "./shell.ts";
 import { withTerminalWriteLock } from "./shell-open-lock.ts";
@@ -318,6 +321,37 @@ export default defineFacet((host, self) => {
 								});
 							return json(requestErrorBody(error));
 						}
+					},
+				},
+				/** Managed dev services of one Pi session: state, verified listening ports, readiness and previews. */
+				[`GET ${SERVICES_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						return json(await listServices(ctx as unknown as Ctx<PiRoamPrincipal>, request.query.get("session")));
+					},
+				},
+				[`GET ${SERVICE_LOG_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						return json(
+							await serviceLog({
+								session: request.query.get("session"),
+								shell: request.query.get("shell"),
+								id: request.query.get("id"),
+							}),
+						);
+					},
+				},
+				/** Start, stop, restart, attach or detach a private Pi Ports preview, or forget a stopped service. */
+				[`POST ${SERVICES_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const body = await request.json(65536).catch(() => null);
+						if (body === null || typeof body !== "object" || Array.isArray(body))
+							return { kind: "error", status: 400 };
+						return json(
+							await serviceAction(ctx as unknown as Ctx<PiRoamPrincipal>, body as Record<string, unknown>),
+						);
 					},
 				},
 				[`GET ${DELIVERY_PATH}`]: {

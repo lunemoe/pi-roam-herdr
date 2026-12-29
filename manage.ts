@@ -7,6 +7,7 @@ import { releaseControl, withCheckedPane } from "./control.ts";
 import { errorText, type HerdrPane, herdr } from "./herdr-cli.ts";
 import { PANE_ID, TAB_ID, WORKSPACE_ID } from "./identity.ts";
 import { shellStateDirectory } from "./runner.ts";
+import { liveServicesOfTerminal } from "./services.ts";
 
 const validText = (value: unknown, max: number): value is string =>
 	typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0");
@@ -85,6 +86,10 @@ export async function manage(request: ManageRequest): Promise<ManageResult> {
 		return await withCheckedPane<ManageResult>(request.pane, request.terminal, async (pane) => {
 			const command = manageCommand(request, pane);
 			if (!command.ok) return command;
+			if (request.action === "close" && pane.terminal_id && pane.tokens?.pi_roam_session) {
+				const live = await liveServicesOfTerminal(pane.tokens.pi_roam_session, pane.terminal_id);
+				if (live.length > 0) return { ok: false, error: `Stop managed dev services first: ${live.join(", ")}.` };
+			}
 			await herdr(command.args, { timeoutMs: 10_000 });
 			if (request.action === "close") await releaseControl(pane).catch(() => {});
 			if (request.action === "close" && pane.tokens?.pi_roam_session && pane.tokens.pi_roam_shell) {

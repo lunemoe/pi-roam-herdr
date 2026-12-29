@@ -427,6 +427,7 @@ export async function runCommand(
 	conversation?: string,
 	collectId?: string,
 	verifyCollection?: () => Promise<void>,
+	keepHistory = true,
 ) {
 	if (collectId !== undefined) {
 		if (!RUN_ID.test(collectId)) throw new Error("Invalid Herdr run ID");
@@ -444,7 +445,7 @@ export async function runCommand(
 			if (command !== undefined) {
 				if (previous) await checkPrevious(root, previous);
 				const dir = await start(root, command, submit, conversation);
-				return collect(root, dir, timeoutMs, alive);
+				return collect(root, dir, timeoutMs, alive, undefined, keepHistory);
 			}
 			if (previous !== expected) throw new Error(`No pending Herdr command matching ${expected} in this shell`);
 			const dir = join(root, previous);
@@ -461,7 +462,7 @@ export async function runCommand(
 				Date.now() - (await stat(join(root, "pending"))).mtimeMs > START_GRACE
 			)
 				throw new Error("Herdr command start unconfirmed. Inspect the pane before submitting a new command.");
-			return collect(root, dir, timeoutMs, alive, verifyCollection);
+			return collect(root, dir, timeoutMs, alive, verifyCollection, keepHistory);
 		});
 	} finally {
 		active.delete(root);
@@ -474,6 +475,7 @@ async function collect(
 	timeoutMs: number,
 	alive?: () => Promise<boolean>,
 	verifyCollection?: () => Promise<void>,
+	keepHistory = true,
 ) {
 	const deadline = performance.now() + timeoutMs;
 	let checkAt = performance.now() + 300;
@@ -515,7 +517,8 @@ async function collect(
 	const output = await readOutput(dir);
 	if (!timedOut) {
 		// A failed history write must never cause callers to repeat a completed command.
-		await archive(root, dir, exited ? "exited" : interrupted ? "interrupted" : undefined).catch(() => {});
+		if (keepHistory)
+			await archive(root, dir, exited ? "exited" : interrupted ? "interrupted" : undefined).catch(() => {});
 		await release(root, dir);
 	}
 	return { runId: basename(dir), exitCode, timedOut, interrupted, exited, ...output };

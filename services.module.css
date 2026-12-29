@@ -1,0 +1,228 @@
+/* Dev services section: compact sidebar cards with state, verified ports, preview, actions and log view. */
+.services {
+	display: grid;
+	gap: 6px;
+	min-width: 0;
+	border-bottom: 1px solid var(--line, rgba(128, 128, 128, 0.2));
+	padding: 2px 0;
+	color: var(--sub, #536463);
+	font-size: 12px;
+	line-height: 1.45;
+	overflow-wrap: anywhere;
+}
+.toggle {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	gap: 6px;
+	padding: 6px 7px;
+	min-height: 28px;
+	color: var(--sub, #536463);
+	font-weight: 600;
+	text-align: left;
+}
+.toggle span {
+	font-weight: 700;
+}
+.body {
+	display: grid;
+	gap: 8px;
+	padding: 0 6px 9px;
+	min-width: 0;
+}
+.body small {
+	font-size: 11px;
+	color: var(--sub, #536463);
+}
+.body output {
+	color: var(--danger, #b42d38);
+	font-size: 11.5px;
+}
+.card,
+.form {
+	display: grid;
+	gap: 6px;
+	min-width: 0;
+	background: var(--paper, #fff);
+	border: 1px solid var(--line, rgba(128, 128, 128, 0.2));
+	border-radius: 8px;
+	padding: 8px;
+}
+.head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	min-width: 0;
+}
+.head strong {
+	color: var(--ink, #1c2d2f);
+	font-weight: 600;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+.state {
+	flex: none;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	padding: 2px 5px;
+	border-radius: 5px;
+	font-size: 11px;
+	font-weight: 600;
+	background: var(--soft, rgba(128, 128, 128, 0.1));
+	color: var(--sub, #536463);
+}
+.state[data-state="running"] {
+	background: var(--herdr-tint, #e0f3ec);
+	color: var(--accent, #067565);
+}
+.state[data-state="starting"] {
+	background: var(--blue-tint, #e1edfc);
+	color: var(--blue, #1f5fa8);
+}
+.state[data-state="unhealthy"] {
+	background: var(--gold, #fff0db);
+	color: var(--amber, #8f4500);
+}
+.state[data-state="start_failed"],
+.state[data-state="unknown"] {
+	background: color-mix(in srgb, var(--danger, #b42d38) 9%, transparent);
+	color: var(--danger, #b42d38);
+}
+.meta {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 3px 5px;
+	align-items: center;
+	min-width: 0;
+	font-size: 11px;
+}
+.meta code,
+.row code {
+	font-size: 11px;
+	background: var(--soft, rgba(128, 128, 128, 0.1));
+	border-radius: 4px;
+	padding: 1px 4px;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.tag {
+	padding: 1px 5px;
+	border-radius: 4px;
+	font-size: 11px;
+	background: var(--soft, rgba(128, 128, 128, 0.1));
+	color: var(--sub, #536463);
+}
+.tag[data-verified="yes"] {
+	background: var(--herdr-tint, #e0f3ec);
+	color: var(--accent, #067565);
+}
+.tag[data-detached="yes"],
+.tag[data-warn="yes"] {
+	background: var(--gold, #fff0db);
+	color: var(--amber, #8f4500);
+}
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
+	min-width: 0;
+}
+.card button,
+.form button {
+	padding: 5px 8px;
+	min-height: 28px;
+	border-radius: 6px;
+	font-size: 11.5px;
+}
+.card .primary,
+.form .primary {
+	color: var(--accent, #067565);
+	background: var(--herdr-tint, #e0f3ec);
+	font-weight: 600;
+}
+.card .danger {
+	color: var(--danger, #b42d38);
+}
+.card a {
+	color: var(--accent, #067565);
+	text-decoration: underline;
+	overflow-wrap: anywhere;
+}
+.exit {
+	font-size: 11px;
+	color: var(--sub, #536463);
+}
+.reason {
+	font-size: 11px;
+	color: var(--danger, #b42d38);
+	white-space: pre-wrap;
+	max-height: 120px;
+	overflow: auto;
+}
+.preview {
+	display: grid;
+	gap: 4px;
+	padding: 6px;
+	border-radius: 6px;
+	background: var(--soft, rgba(128, 128, 128, 0.06));
+	border: 1px solid var(--line, rgba(128, 128, 128, 0.15));
+}
+.log {
+	margin: 0;
+	padding: 6px;
+	max-height: 180px;
+	overflow: auto;
+	border-radius: 6px;
+	background: var(--base, #f7f8f8);
+	border: 1px solid var(--line, rgba(128, 128, 128, 0.15));
+	font-family: var(--mono, monospace);
+	font-size: 11px;
+	white-space: pre-wrap;
+	user-select: text;
+}
+.form label {
+	display: grid;
+	gap: 3px;
+	font-size: 11.5px;
+	min-width: 0;
+}
+.form input,
+.form select,
+.form textarea {
+	width: 100%;
+	min-width: 0;
+	border: 1px solid var(--line, rgba(128, 128, 128, 0.25));
+	background: var(--base, #f7f8f8);
+	border-radius: 6px;
+	padding: 5px 6px;
+	font: inherit;
+	color: inherit;
+}
+.form textarea {
+	min-height: 54px;
+	resize: vertical;
+	font-family: var(--mono, monospace);
+	font-size: 11.5px;
+}
+.form .fields {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	gap: 6px;
+}
+.form .fields label:last-child {
+	grid-column: 1 / -1;
+}
+.note {
+	margin: 0;
+	font-size: 11px;
+	color: var(--sub, #536463);
+}

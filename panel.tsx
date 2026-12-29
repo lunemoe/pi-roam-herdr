@@ -49,6 +49,7 @@ import { placementMessages } from "./placement-messages.ts";
 import { shortcuts, useAppearance, useFavorites } from "./preferences.ts";
 import { ProjectPanes } from "./project-panes.tsx";
 import { useQuoteReview } from "./quote-review.tsx";
+import { DevServices } from "./services-view.tsx";
 import { SessionJobs } from "./session-jobs.tsx";
 import { Terminal } from "./terminal.tsx";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
@@ -346,6 +347,7 @@ function Panel({ session, conversation, route }: Props) {
 						open={pick}
 					/>
 					<CoreView state={body?.core} />
+					<DevServices session={session} snapshot={snapshot} />
 					<SessionJobs
 						{...{ snapshot, session, selected, monitor: monitored, open: pick }}
 						watch={(p) => {

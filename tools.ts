@@ -36,6 +36,7 @@ import { HerdrToolsKind } from "./contract.ts";
 import { assertAgentWrite, controlUntil, releaseControl } from "./control.ts";
 import { deliveryGrant, dispatchDelivery, workerDelivery } from "./delivery.ts";
 import { discardRun } from "./discard.ts";
+import { paneForeground } from "./foreground.ts";
 import {
 	errorText,
 	herdr,
@@ -69,6 +70,7 @@ import {
 	shellStateDirectory,
 } from "./runner.ts";
 import { scopedSnapshot } from "./scope.ts";
+import { liveServicesOfTerminal } from "./services.ts";
 import { checkedShellName, deltaSince, runSummary, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
@@ -210,26 +212,13 @@ function agentPane(snapshot: HerdrSnapshot, target: string): HerdrPane | undefin
 	const labels = panes.filter((p) => p.label === target);
 	return labels.length === 1 ? labels[0] : undefined;
 }
-/** What runs in front of a pane's shell now: whether the shell itself is idle, and the names in front of it. */
+/** What runs in front of a pane's shell now; throws with the plugin's prefix when Herdr cannot confirm it. */
 async function foregroundOf(paneId: string): Promise<{ readonly busy: boolean; readonly names: string[] }> {
 	try {
-		const result = (await herdr(["pane", "process-info", "--pane", paneId], { timeoutMs: 5000 })) as {
-			process_info?: {
-				shell_pid?: number;
-				foreground_processes?: { pid?: number; name?: string; cmdline?: string }[];
-			};
-		};
-		const info = result?.process_info;
-		if (!info?.shell_pid) fail("could not verify the foreground shell");
-		const processes = info.foreground_processes ?? [];
-		const shell = processes.find((p) => p.pid !== undefined && p.pid === info.shell_pid);
-		return {
-			busy: shell === undefined || processes.length !== 1,
-			names: processes.map((p) => p.name ?? p.cmdline ?? "?"),
-		};
+		return await paneForeground(paneId);
 	} catch (err) {
 		if (herdrProblem(err) !== undefined) throw err;
-		fail(`cannot confirm the foreground shell: ${errorText(err)}`);
+		fail(errorText(err));
 	}
 }
 
@@ -671,6 +660,10 @@ function closeTool(session: string): HarnessTool {
 		structuredOutputSchema: ANSWER_SCHEMA,
 		execute: async ({ shell }) => {
 			const { pane } = await resolveShell(session, shell);
+			if (pane.terminal_id) {
+				const live = await liveServicesOfTerminal(session, pane.terminal_id);
+				if (live.length > 0) fail(`stop managed dev services first: ${live.join(", ")}`);
+			}
 			await withAgentLock(
 				{ pane: pane.pane_id, terminal: pane.terminal_id },
 				"close",
