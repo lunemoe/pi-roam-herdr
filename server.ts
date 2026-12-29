@@ -27,10 +27,12 @@ import { freshPane, TAB_ID } from "./identity.ts";
 import { changeLink, readLinks } from "./link-store.ts";
 import { manage, validManage } from "./manage.ts";
 import {
+	CLOSE_BACKLOG,
 	CLOSE_BAD_REQUEST,
 	CLOSE_FORBIDDEN,
 	CLOSE_GONE,
 	closeSocket,
+	type FrameSocket,
 	observeFrames,
 	parseSize,
 	parseSizeParam,
@@ -45,6 +47,7 @@ import {
 	CONTROL_PATH,
 	CREATE_PATH,
 	DISCARD_PATH,
+	EVENTS_PATH,
 	FOCUS_PATH,
 	INPUT_PATH,
 	INTERRUPT_PATH,
@@ -60,6 +63,7 @@ import { interruptibleRun, latestRunSummary, recentRuns } from "./runner.ts";
 import { HerdrActivity, HerdrAppearance, HerdrNotify, HerdrPins } from "./settings.ts";
 import { isShellName } from "./shell.ts";
 import { withTerminalWriteLock } from "./shell-open-lock.ts";
+import { tuiEvents } from "./tui-events.ts";
 
 /** The Herdr tools' switches, a value per thing (`switchesValue`). */
 const HerdrSwitches = storedHerdr.thingValue(HerdrToolsKind, "switches", switchesValue(HERDR_SWITCHES));
@@ -157,6 +161,59 @@ async function owner(ctx: Ctx<Principal>) {
 	return (await ownerAccess(ctx))?.owner.value === true;
 }
 
+async function watchOwner(socket: FrameSocket, ctx: Ctx<Principal>) {
+	const access = await ownerAccess(ctx);
+	if (access === undefined || access.owner.value !== true) {
+		closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+		return false;
+	}
+	// Follow the owner flag for the whole connection: losing it closes the socket and its observer.
+	const watch = await access.owner.watch(ctx).catch(() => undefined);
+	if (watch === undefined || watch.value !== true) {
+		await watch?.stop().catch(() => {});
+		closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+		return false;
+	}
+	watch.start(async (call) => {
+		if (call.kind === "failed" || call.value !== true) closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+	});
+	void watch.closed.then((end) => {
+		if (end.kind !== "stopped" && end.kind !== "aborted") closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+	});
+	socket.once("close", () => {
+		void watch.stop();
+	});
+	if (socket.readyState !== SOCKET_OPEN) {
+		void watch.stop();
+		return false;
+	}
+	// Plugin sockets have their own lifecycle. End this stream when its browser sign-in is revoked.
+	const principal = ctx.principal as PiRoamPrincipal;
+	const signIn = principal.kind === "person" ? principal.signIn : undefined;
+	if (!signIn) {
+		closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+		return false;
+	}
+	const mine = await ctx.get(MySignIns, {});
+	const list = await mine.list.watch(ctx).catch(() => undefined);
+	const revoked = () => closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+	if (!list || !list.value.rows.some((row) => row.signIn === signIn) || socket.readyState !== SOCKET_OPEN) {
+		void list?.stop();
+		mine.release();
+		revoked();
+		return false;
+	}
+	list.start(async (update) => {
+		if (update.kind === "failed" || !update.value.rows.some((row) => row.signIn === signIn)) revoked();
+	});
+	void list.closed.then(revoked);
+	socket.once("close", () => {
+		void list.stop();
+		mine.release();
+	});
+	return socket.readyState === SOCKET_OPEN;
+}
+
 type Attach = { pane: string; terminal?: string; cols: number; rows: number };
 
 /** The body of `POST attach`: `{ pane, cols, rows }` with a pane id and positive dimensions within the bounds. */
@@ -178,18 +235,34 @@ export default defineFacet((host, self) => {
 	serveToolSwitches(host, HerdrToolsKind, HERDR_SWITCHES, HerdrSwitches);
 	self.contribute(Preferences, [HerdrAppearance, HerdrPins, HerdrActivity, HerdrNotify, ProjectLayouts, HerdrHandled]);
 	contribute(host, herdrPlugin.id("routes"), (self) => {
+		const events = tuiEvents();
+		self.open(
+			async () => undefined,
+			async () => events.stop(),
+		);
 		self.open(
 			async () => undefined,
 			() => stopCore(),
 		);
 		self.contribute(Http, {
 			routes: {
+				[`POST ${EVENTS_PATH}`]: {
+					handler: async (_request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const principal = ctx.principal as PiRoamPrincipal;
+						if (principal.kind !== "person" || !principal.signIn) return { kind: "error", status: 403 };
+						const signIns = await ctx.get(SignIns, {});
+						const { url } = await signIns.urlToken({ signIn: principal.signIn, path: EVENTS_PATH }, ctx);
+						return json({ ok: true, url });
+					},
+				},
 				/** The live Herdr snapshot, or why it could not be read (Herdr not running, CLI not found). */
 				[`GET ${STATE_PATH}`]: {
 					handler: async (_request, ctx) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
 						try {
 							const snapshot = await sharedSnapshot(5000);
+							events.update(snapshot.panes ?? []);
 							const links = await readLinks();
 							const local = !process.env.PI_HERDR_MACHINE?.trim();
 							const sizes = new Map(
@@ -519,13 +592,20 @@ export default defineFacet((host, self) => {
 				},
 			},
 			sockets: {
+				[EVENTS_PATH]: async (socket, _request, ctx) => {
+					if (!(await watchOwner(socket, ctx))) return;
+					const stop = events.watch((signal) => {
+						if (socket.readyState !== SOCKET_OPEN) return;
+						if (socket.bufferedAmount > 4096) return closeSocket(socket, CLOSE_BACKLOG, "slow");
+						socket.send(signal, (error?: Error) => {
+							if (error) closeSocket(socket, CLOSE_BACKLOG, "send failed");
+						});
+					});
+					socket.once("close", stop);
+				},
 				/** Live frames of `pane`, read-only: the URL token signed the upgrade in; the owner check runs again here. */
 				[`${ATTACH_PATH}/:pane`]: async (socket, request, ctx) => {
-					const access = await ownerAccess(ctx);
-					if (access === undefined || access.owner.value !== true) {
-						closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
-						return;
-					}
+					if (!(await watchOwner(socket, ctx))) return;
 					const pane = request.params.pane ?? "";
 					if (!PANE_ID.test(pane)) {
 						closeSocket(socket, CLOSE_GONE, "gone");
@@ -539,55 +619,6 @@ export default defineFacet((host, self) => {
 						closeSocket(socket, CLOSE_BAD_REQUEST, "bad size");
 						return;
 					}
-					// Follow the owner flag for the whole connection: losing it closes the socket and its observer.
-					const watch = await access.owner.watch(ctx).catch(() => undefined);
-					if (watch === undefined || watch.value !== true) {
-						await watch?.stop().catch(() => {});
-						closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
-						return;
-					}
-					watch.start(async (call) => {
-						if (call.kind === "failed" || call.value !== true) closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
-					});
-					void watch.closed.then((end) => {
-						if (end.kind !== "stopped" && end.kind !== "aborted")
-							closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
-					});
-					socket.once("close", () => {
-						void watch.stop();
-					});
-					if (socket.readyState !== SOCKET_OPEN) {
-						void watch.stop();
-						return;
-					}
-					// Plugin sockets have their own lifecycle. End this stream when its browser sign-in is revoked.
-					const principal = ctx.principal as PiRoamPrincipal;
-					const signIn = principal.kind === "person" ? principal.signIn : undefined;
-					if (!signIn) {
-						closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
-						return;
-					}
-					const mine = await ctx.get(MySignIns, {});
-					const list = await mine.list.watch(ctx).catch(() => undefined);
-					const revoked = () => closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
-					if (
-						!list ||
-						!list.value.rows.some((row) => row.signIn === signIn) ||
-						socket.readyState !== SOCKET_OPEN
-					) {
-						void list?.stop();
-						mine.release();
-						revoked();
-						return;
-					}
-					list.start(async (update) => {
-						if (update.kind === "failed" || !update.value.rows.some((row) => row.signIn === signIn)) revoked();
-					});
-					void list.closed.then(revoked);
-					socket.once("close", () => {
-						void list.stop();
-						mine.release();
-					});
 					const terminal = request.query.get("terminal");
 					if (terminal !== null) {
 						const snapshot = await sharedSnapshot(5000).catch(() => undefined);

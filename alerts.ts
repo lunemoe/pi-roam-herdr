@@ -2,6 +2,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { belongs, linkedPanes } from "./navigation.ts";
 import { STATE_PATH } from "./paths.ts";
+import { tuiRefresh } from "./tui-refresh.ts";
 import type { HerdrSnapshot } from "./types.ts";
 import { AccessDenied, readJson } from "./use-poll.ts";
 
@@ -9,7 +10,9 @@ type Snapshot = { body?: { snapshot: HerdrSnapshot; local: boolean; core?: unkno
 const EMPTY: Snapshot = { error: "" };
 let current = EMPTY;
 // Diagnostics subscribe separately, so successful polls with unchanged data do not redraw the panel.
-let health: { checked?: number; latency?: number; failures: number; retry?: number } = { failures: 0 };
+let health: { checked?: number; latency?: number; events?: boolean; failures: number; retry?: number } = {
+	failures: 0,
+};
 const inspectors = new Set<() => void>();
 function subscribeHealth(update: () => void) {
 	inspectors.add(update);
@@ -30,7 +33,13 @@ function publish(state: Snapshot) {
 	current = state;
 	for (const notify of listeners) notify();
 }
+const events = tuiRefresh(load, (live) => {
+	if (!!health.events === live) return;
+	health = { ...health, events: live };
+	for (const update of inspectors) update();
+});
 function pause() {
+	events.stop();
 	clearTimeout(timer);
 	active?.abort();
 	active = undefined;
@@ -49,13 +58,21 @@ async function load() {
 	try {
 		const data = await readJson(STATE_PATH, request.signal);
 		if (request.signal.aborted) return;
-		health = { checked: Date.now(), latency: Math.round(performance.now() - start), failures: 0 };
+		if (data.local === true && !document.hidden) void events.start();
+		else events.stop();
+		health = {
+			events: health.events,
+			checked: Date.now(),
+			latency: Math.round(performance.now() - start),
+			failures: 0,
+		};
 		const body = { snapshot: (data.snapshot ?? {}) as HerdrSnapshot, local: data.local === true, core: data.core };
 		const error = typeof data.tuiError === "string" ? data.tuiError : "";
 		if (current.error !== error || JSON.stringify(current.body) !== JSON.stringify(body)) publish({ body, error });
 		wait = 3000;
 	} catch (error) {
 		if (request.signal.aborted) return;
+		events.stop();
 		const message = error instanceof Error ? error.message : String(error);
 		// A transport outage keeps the last view read-only. Loss of owner access clears it immediately.
 		if (current.error !== message || error instanceof AccessDenied)
@@ -73,8 +90,9 @@ async function load() {
 	}
 }
 function visible() {
-	if (document.hidden && !background) pause();
-	else void load();
+	if (document.hidden && !background) return pause();
+	if (document.hidden) events.stop();
+	void load();
 }
 /** Opt-in desktop notices share one background snapshot request across all mounted sessions. */
 export function watchInBackground() {

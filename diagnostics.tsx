@@ -11,6 +11,7 @@ export function Diagnostics({ onClose }: { onClose: () => void }) {
 	const panes = body?.snapshot.panes ?? [];
 	const jobs = panes.flatMap((p) => (p.lastRun ? [p.lastRun.state] : []));
 	const rows = [
+		[t("snapshotUpdates"), t(health.events ? "eventUpdates" : "pollUpdates")],
 		[t("snapshotTime"), health.checked ? new Date(health.checked).toLocaleTimeString() : "—"],
 		[t("snapshotLatency"), health.latency !== undefined ? `${health.latency} ms` : "—"],
 		[t("snapshotFailures"), health.failures],

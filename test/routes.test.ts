@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, it } from "node:test";
@@ -16,6 +17,7 @@ import {
 	CONTROL_PATH,
 	CREATE_PATH,
 	DISCARD_PATH,
+	EVENTS_PATH,
 	FOCUS_PATH,
 	INPUT_PATH,
 	INTERRUPT_PATH,
@@ -56,7 +58,9 @@ before(async () => {
 const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_LOG, JSON.stringify(args) + "\\n");
-if (args[0] === "api" && args[1] === "snapshot") {
+if (args[0] === "status" && args[1] === "--json") {
+	process.stdout.write(JSON.stringify({ server: { running: true, compatible: true, protocol: 22, socket: process.env.FAKE_OUT+".sock" } }));
+} else if (args[0] === "api" && args[1] === "snapshot") {
 	process.stdout.write(JSON.stringify({ id: "cli:1", result: { snapshot: { version: "test", workspaces: [{ workspace_id: "w1", label: "One" }], tabs: [{ tab_id: "w1:t1", workspace_id: "w1", label: "Main" }], panes: [{ pane_id: "w1:p1", workspace_id: "w1", tab_id: "w1:t1", terminal_id: "term_1" }] } } }));
 } else if (args[0] === "workspace" && args[1] === "create" && args.includes("broken")) {
 	process.stdout.write(JSON.stringify({ id: "cli:1", error: { code: "bad_label", message: "label refused" } }));
@@ -137,6 +141,7 @@ async function calls(): Promise<string[][]> {
 
 const routes = [
 	{ method: "GET", path: STATE_PATH },
+	{ method: "POST", path: EVENTS_PATH },
 	{
 		method: "POST",
 		path: INTERRUPT_PATH,
@@ -828,4 +833,64 @@ it("requires the owner and an exact session shell identity for discard", async (
 	assert.equal((await post({ ...request, runId: "../pending" }, ownerToken)).status, 400);
 	assert.equal((await (await post(request, ownerToken)).json()).ok, false);
 	assert.deepEqual(await calls(), []);
+});
+
+it("shares a read-only subscription, resyncs after loss and closes on sign-in revocation", async () => {
+	const other = await realSignIn(otherWho, "other events");
+	const denied = connect(await urlTokenFor(other.signIn, EVENTS_PATH));
+	assert.equal((await within(denied.closed, "non-owner")).code, 4403);
+	assert.deepEqual(await calls(), []);
+	const login = await realSignIn(ownerWho, "owner events");
+	const issue = async () => (await (await call(EVENTS_PATH, { method: "POST" }, login.token)).json()).url;
+	const path = `${out}.sock`;
+	const sockets: Socket[] = [];
+	const server = createServer((socket) => {
+		sockets.push(socket);
+		socket.once("data", (data) => {
+			const request = JSON.parse(data.toString());
+			assert.equal(request.method, "events.subscribe");
+			const topics = request.params.subscriptions;
+			assert.ok(topics.some((item: { type: string }) => item.type === "layout.updated"));
+			assert.deepEqual(
+				topics.filter((item: { pane_id?: string }) => item.pane_id),
+				[{ type: "pane.agent_status_changed", pane_id: "w1:p1" }],
+			);
+			socket.write(`${JSON.stringify({ id: request.id, result: { type: "subscription_started" } })}\n`);
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(path, resolve));
+	await chmod(path, 0o600);
+	const pages: Conn[] = [];
+	try {
+		await call(STATE_PATH, {}, login.token);
+		const url = await issue();
+		const a = connect(url);
+		pages.push(a);
+		await waitFor(() => a.messages[0], "subscription");
+		assert.equal(await within(connect(url).opened, "single use"), false);
+		const b = connect(await issue());
+		pages.push(b);
+		await waitFor(() => b.messages[0], "shared subscription");
+		assert.equal(sockets.length, 1);
+		sockets[0]!.write('{"event":"pane.agent_');
+		sockets[0]!.write('status_changed","data":{"title":"secret"}}\n{"event":"pane_created","data":{}}\n');
+		await waitFor(() => b.messages[1], "coalesced refresh");
+		assert.deepEqual(b.messages, ["live", "refresh"]);
+		sockets[0]!.destroy();
+		await waitFor(() => a.messages[3], "reconnected");
+		assert.deepEqual(a.messages, ["live", "refresh", "poll", "live"]);
+		assert.equal(sockets.length, 2);
+		b.socket.close();
+		await within(b.closed, "second page closed");
+		await t.host.root(async (ctx) => {
+			const auth = await ctx.get(SignIns, {});
+			await auth.revoke({ person: ownerWho.person, signIn: login.signIn }, ctx);
+		}, context);
+		assert.equal((await within(a.closed, "revoked")).code, 4403);
+		await waitFor(() => sockets[1]!.destroyed || undefined, "subscription closed");
+	} finally {
+		for (const page of pages) page.socket.close();
+		for (const socket of sockets) socket.destroy();
+		server.close();
+	}
 });
