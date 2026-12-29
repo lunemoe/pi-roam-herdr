@@ -25,7 +25,6 @@ import { HerdrAppearance, HerdrPins } from "../settings.ts";
 import { AppearancePicker } from "../settings-view.tsx";
 import {
 	addPane,
-addPane,
 	clearLocalRun,
 	eventSubscriptions,
 	finishLocalRun,
