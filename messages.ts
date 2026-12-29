@@ -1,0 +1,71 @@
+// The plugin's texts people read: the Herdr side pane's title, the tools' settings page.
+
+import { herdrPlugin } from "./plugin.ts";
+
+export const messages = herdrPlugin.messages({
+	en: {
+		paneTitle: "Herdr",
+		toolsTitle: "Herdr tools",
+		toolsNote:
+			"The agents' Herdr tools: persistent shells kept in Herdr panes (open, run, send, read, capture, list, close), " +
+			"and seeing and driving the Herdr session (tree, peek, prompt, wait, focus).",
+		toolsHidden: "An Admin above may hide these tools from the agents below.",
+		toolOpen: "Open shell",
+		toolOpenLine: "Open a new persistent shell: a Herdr workspace and pane tagged with this session's id.",
+		toolRun: "Run in shell",
+		toolRunLine: "Run a command line in a shell and get its output and exit code.",
+		toolSend: "Send to shell",
+		toolSendLine: "Type text or keys into a shell, for REPLs, editors and full-screen programs.",
+		toolRead: "Read shell output",
+		toolReadLine: "Read what a shell printed since this session last read it.",
+		toolCapture: "Capture shell screen",
+		toolCaptureLine: "Read a shell's screen text, with scrollback lines.",
+		toolList: "List shells",
+		toolListLine: "List this session's persistent shells.",
+		toolClose: "Close shell",
+		toolCloseLine: "Close a shell's Herdr pane, killing what runs in it.",
+		toolTree: "Herdr tree",
+		toolTreeLine: "List every Herdr workspace, tab, pane and agent.",
+		toolPeek: "Peek at output",
+		toolPeekLine: "Read another pane's or agent's screen text.",
+		toolPrompt: "Prompt agent",
+		toolPromptLine: "Send a prompt to an agent in a Herdr pane, optionally waiting for its state.",
+		toolWait: "Wait for agent",
+		toolWaitLine: "Wait until an agent in a Herdr pane reaches a state.",
+		toolFocus: "Focus in Herdr",
+		toolFocusLine: "Focus a workspace or agent in Herdr.",
+	},
+	de: {
+		paneTitle: "Herdr",
+		toolsTitle: "Herdr-Werkzeuge",
+		toolsNote:
+			"Die Herdr-Werkzeuge der Agenten: dauerhafte Shells in Herdr-Panes (open, run, send, read, capture, list, close) " +
+			"und die Herdr-Sitzung sehen und steuern (tree, peek, prompt, wait, focus).",
+		toolsHidden: "Ein Admin darüber kann diese Werkzeuge vor den Agenten darunter verbergen.",
+		toolOpen: "Shell öffnen",
+		toolOpenLine:
+			"Öffnet eine neue dauerhafte Shell: einen Herdr-Workspace und ein Pane, getaggt mit der Sitzungs-ID.",
+		toolRun: "In Shell ausführen",
+		toolRunLine: "Führt eine Befehlszeile in einer Shell aus und liefert Ausgabe und Exit-Code.",
+		toolSend: "An Shell senden",
+		toolSendLine: "Tippt Text oder Tasten in eine Shell, für REPLs, Editoren und Vollbildprogramme.",
+		toolRead: "Shell-Ausgabe lesen",
+		toolReadLine: "Liest, was eine Shell seit dem letzten Lesen dieser Sitzung ausgegeben hat.",
+		toolCapture: "Shell-Bildschirm aufnehmen",
+		toolCaptureLine: "Liest den Bildschirmtext einer Shell, mit Scrollback-Zeilen.",
+		toolList: "Shells auflisten",
+		toolListLine: "Listet die dauerhaften Shells dieser Sitzung.",
+		toolClose: "Shell schließen",
+		toolCloseLine: "Schließt das Herdr-Pane einer Shell und beendet, was darin läuft.",
+		toolTree: "Herdr-Baum",
+		toolTreeLine: "Listet alle Herdr-Workspaces, Tabs, Panes und Agenten.",
+		toolPeek: "Ausgabe ansehen",
+		toolPeekLine: "Liest den Bildschirmtext eines anderen Panes oder Agenten.",
+		toolPrompt: "Agent ansprechen",
+		toolPromptLine: "Sendet einem Agenten in einem Herdr-Pane einen Prompt, optional mit Warten auf seinen Zustand.",
+		toolWait: "Auf Agent warten",
+		toolWaitLine: "Wartet, bis ein Agent in einem Herdr-Pane einen Zustand erreicht.",
+		toolFocus: "In Herdr fokussieren",
+		toolFocusLine: "Fokussiert einen Workspace oder Agenten in Herdr.",
+	},
+});

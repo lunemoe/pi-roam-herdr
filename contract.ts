@@ -1,0 +1,28 @@
+// The Herdr plugin's contract: the agent tools kind (`zero.herdr.tools`), one switch per tool. Data only: every facet
+// imports it.
+
+import { toolSwitches } from "@earendil-works/pi-roam/v1/harness";
+import { herdrPlugin } from "./plugin.ts";
+
+/**
+ * The Herdr tools' switches, in the order Settings shows them: each the last part of its tool's name. The first seven
+ * are the session's own persistent shells (Herdr panes this plugin opens and tags with the session's id); the last
+ * five see and drive the Herdr session as it is: every workspace, pane and agent in it.
+ */
+export const HERDR_SWITCHES = [
+	"open",
+	"run",
+	"send",
+	"read",
+	"capture",
+	"list",
+	"close",
+	"tree",
+	"peek",
+	"prompt",
+	"wait",
+	"focus",
+] as const;
+
+/** The Herdr tools (`zero.herdr.tools`): one switch per tool, seeded in Pi with every tool on. */
+export const HerdrToolsKind = herdrPlugin.thing("tools", toolSwitches(HERDR_SWITCHES, "Herdr tools"));
