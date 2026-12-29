@@ -154,7 +154,7 @@ export function HerdrTabName({ session, value, onName }: SideTabNameProps<string
 	const key = JSON.stringify([side?.area, session, parseRunRoute(value).terminal]);
 	const name = useSyncExternalStore(subscribe, () => labels.get(key));
 	useEffect(() => {
-		onName(name ? `pi-roam-herdr · ${name.slice(0, 36)}` : undefined);
+		onName(name ? `Herdr · ${name.slice(0, 36)}` : undefined);
 	}, [name, onName]);
 	return null;
 }

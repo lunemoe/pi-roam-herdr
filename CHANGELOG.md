@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Changed
+
+- Show **Herdr** in Pi Roam across commands, tabs, tool cards, settings and quote previews. The plugin ID and npm package remain `pi-roam-herdr`.
+
 ### Fixed
 
 - Recover an interrupted `run` on Linux when Bash returns to a ble.sh prompt without writing its exit status.

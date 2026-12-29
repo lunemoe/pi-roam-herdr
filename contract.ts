@@ -25,4 +25,4 @@ export const HERDR_SWITCHES = [
 ] as const;
 
 /** The Herdr tools (`zero.herdr.tools`): one switch per tool, seeded in Pi with every tool on. */
-export const HerdrToolsKind = storedHerdr.thing("tools", toolSwitches(HERDR_SWITCHES, "pi-roam-herdr tools"));
+export const HerdrToolsKind = storedHerdr.thing("tools", toolSwitches(HERDR_SWITCHES, "Herdr tools"));
