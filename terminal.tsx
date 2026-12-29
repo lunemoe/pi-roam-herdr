@@ -8,17 +8,17 @@ import {
 	FolderOpenIcon,
 	HistoryIcon,
 	KeyboardIcon,
+	LayersIcon,
 	RefreshIcon,
-	SubdirectoryArrowRightIcon,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { memo, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { parseAnsi } from "./ansi.ts";
 import { DirectInput } from "./direct-input.tsx";
 import { IconButton } from "./icon-button.tsx";
 import { inputQueue } from "./input-queue.ts";
 import { messages } from "./messages.ts";
-import { locationOf, paneKey, paneName } from "./navigation.ts";
+import { locationOf, paneName } from "./navigation.ts";
 import { fileReferences } from "./output-path.ts";
 import s from "./panel.module.css";
 import { INPUT_PATH, PANE_PATH } from "./paths.ts";
@@ -56,10 +56,6 @@ type Props = {
 	wrap: boolean;
 	find: boolean;
 	closeFind: () => void;
-	copy: RefObject<string>;
-	drafts: Map<string, string>;
-	enter: boolean;
-	setEnter: (value: boolean) => void;
 };
 
 // Adjust foreground-only ANSI output for a paper background. Preserve explicit background pairs.
@@ -116,14 +112,9 @@ export function Terminal({
 	wrap,
 	find,
 	closeFind,
-	copy,
-	drafts,
-	enter,
-	setEnter,
 }: Props) {
 	const { t } = useMessages(messages);
 	const id = pane.pane_id;
-	const terminal = paneKey(pane);
 	const [history, setHistory] = useState(false);
 	const live = useLive(id, pane.scroll?.viewport_rows, visible && !disconnected);
 	const showLive = !!live && !history && !find;
@@ -143,7 +134,6 @@ export function Terminal({
 	const screen = frozen ?? (showLive ? live : recent);
 	const scroll = useRef<HTMLPreElement>(null);
 	const direct = useRef<HTMLTextAreaElement>(null);
-	const composer = useRef<HTMLTextAreaElement>(null);
 	const search = useRef<HTMLInputElement>(null);
 	const [query, setQuery] = useState("");
 	const [match, setMatch] = useState(0);
@@ -154,9 +144,7 @@ export function Terminal({
 	);
 	const index = match % Math.max(1, hits.length);
 	const hit = hits[index];
-	const [draft, setDraft] = useState(() => drafts.get(terminal) ?? "");
-	const [keys, setKeys] = useState(() => matchMedia("(pointer: coarse)").matches);
-	const [sending, setSending] = useState(false);
+	const [showKeys, setShowKeys] = useState(() => matchMedia("(pointer: coarse)").matches);
 	const [failure, setFailure] = useState("");
 	const [capturing, setCapturing] = useState(false);
 	const [queue] = useState(() =>
@@ -168,7 +156,6 @@ export function Terminal({
 			},
 			(err) => {
 				setFailure(err instanceof Error ? err.message : String(err));
-				setSending(false);
 				refresh.current();
 			},
 		),
@@ -176,32 +163,14 @@ export function Terminal({
 	// A queued Enter must never outlive the pane it was typed in.
 	useLayoutEffect(() => () => queue.discard(), [queue]);
 	const disabled = !!failure || !!error || (!body && !live) || disconnected || !visible;
+	useEffect(() => {
+		if (disabled) queue.discard();
+	}, [disabled, queue]);
 	function jump() {
 		setHistory(false);
 		setFrozen(undefined);
 		if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
 	}
-	function changeDraft(text: string) {
-		setDraft(text);
-		if (text) drafts.set(terminal, text);
-		else drafts.delete(terminal);
-	}
-	function submit() {
-		if (disabled || sending || !draft) return;
-		setSending(true);
-		jump();
-		queue.push(enter ? { text: draft, keys: ["enter"] } : { text: draft }, () => {
-			if (drafts.get(terminal) === draft) changeDraft("");
-			setSending(false);
-		});
-		composer.current?.focus();
-	}
-	useLayoutEffect(() => {
-		copy.current = screen.plain;
-		return () => {
-			copy.current = "";
-		};
-	}, [screen, copy]);
 	useLayoutEffect(() => {
 		if (find) search.current?.focus();
 	}, [find]);
@@ -234,7 +203,7 @@ export function Terminal({
 	}
 	const dir = locationOf(pane) || files.projectFolder || "";
 	const [selection, setSelection] = useState("");
-	const [review, setReview] = useState<string>();
+	const [review, setReview] = useState<{ readonly kind: "quote" | "paste"; readonly text: string }>();
 	const [references, setReferences] = useState(false);
 	const preview = useRef<HTMLTextAreaElement>(null);
 	const refFiles = useMemo(
@@ -258,21 +227,27 @@ export function Terminal({
 		return () => document.removeEventListener("selectionchange", changed);
 	}, [insert, visible]);
 	function reviewQuote() {
-		setReview((selection || screen.plain.trimEnd().split("\n").slice(-24).join("\n")).slice(-12000));
+		setReview({
+			kind: "quote",
+			text: (selection || screen.plain.trimEnd().split("\n").slice(-24).join("\n")).slice(-12000),
+		});
 		setReferences(false);
 	}
 	const handled = useRef(quoteRequest);
 	useLayoutEffect(() => {
 		if (quoteRequest !== handled.current) {
 			handled.current = quoteRequest;
-			setReview((selection || screen.plain.trimEnd().split("\n").slice(-24).join("\n")).slice(-12000));
+			setReview({
+				kind: "quote",
+				text: (selection || screen.plain.trimEnd().split("\n").slice(-24).join("\n")).slice(-12000),
+			});
 			setReferences(false);
 		}
 	}, [quoteRequest, selection, screen.plain]);
-	const reviewing = review !== undefined && !!insert;
+	const reviewing = review !== undefined && (review.kind === "paste" || !!insert);
 	useLayoutEffect(() => {
-		if (!insert) setReview(undefined);
-	}, [insert]);
+		if (!insert && review?.kind === "quote") setReview(undefined);
+	}, [insert, review]);
 	useLayoutEffect(() => {
 		if (reviewing) preview.current?.focus();
 	}, [reviewing]);
@@ -339,6 +314,7 @@ export function Terminal({
 								queue.resume();
 								setFailure("");
 								refresh.current();
+								direct.current?.focus({ preventScroll: true });
 							}}
 						>
 							{failure ? t("resume") : t("retry")}
@@ -394,8 +370,8 @@ export function Terminal({
 								}
 							}}
 							multiline={(text) => {
-								changeDraft(draft + text);
-								composer.current?.focus();
+								setReferences(false);
+								setReview({ kind: "paste", text });
 							}}
 						/>
 					</CommandScope>
@@ -456,9 +432,32 @@ export function Terminal({
 						</button>
 					)}
 					{capturing && <span className={s.direct}>{t("direct")}</span>}
+					<IconButton
+						label={t("keys")}
+						title={t("keysHint")}
+						active={showKeys}
+						onClick={() => setShowKeys(!showKeys)}
+					>
+						<KeyboardIcon />
+					</IconButton>
+					<IconButton
+						label={t("copy")}
+						title={t("copyOutputHint")}
+						disabled={!screen.plain.trim()}
+						onClick={async () => {
+							try {
+								await navigator.clipboard.writeText(screen.plain);
+							} catch {
+								setFailure(t("copyFailed"));
+							}
+						}}
+					>
+						<LayersIcon />
+					</IconButton>
 					{live ? (
 						<IconButton
 							label={t("history")}
+							title={t("historyHint")}
 							active={history}
 							onClick={() => {
 								if (history) jump();
@@ -471,12 +470,13 @@ export function Terminal({
 							<HistoryIcon />
 						</IconButton>
 					) : (
-						<IconButton label={t("refreshOutput")} onClick={() => refresh.current()}>
+						<IconButton label={t("refreshOutput")} title={t("refreshHint")} onClick={() => refresh.current()}>
 							<RefreshIcon />
 						</IconButton>
 					)}
 				</div>
-				{keys && (
+				<p className={s.directHint}>{t("terminalDirectHint")}</p>
+				{showKeys && (
 					<div className={s.keys}>
 						{KEY_BUTTONS.map(([name, label]) => (
 							<button
@@ -495,47 +495,6 @@ export function Terminal({
 						))}
 					</div>
 				)}
-				<div className={s.compose} data-enter={enter}>
-					<IconButton label={t("keys")} active={keys} onClick={() => setKeys(!keys)}>
-						<KeyboardIcon />
-					</IconButton>
-					<div className={s.field}>
-						<textarea
-							ref={composer}
-							rows={Math.min(4, draft.split("\n").length)}
-							aria-label={t("composer")}
-							title={t("multiline")}
-							placeholder={t("cmdHint")}
-							value={draft}
-							spellCheck={false}
-							autoCapitalize="off"
-							autoComplete="off"
-							readOnly={sending}
-							onChange={(e) => changeDraft(e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-									e.preventDefault();
-									e.stopPropagation();
-									if (!draft && enter && !e.repeat) key("enter");
-									else submit();
-								}
-							}}
-						/>
-						<IconButton label={t("enterAfter")} active={enter} onClick={() => setEnter(!enter)}>
-							<SubdirectoryArrowRightIcon />
-						</IconButton>
-						<button
-							className={s.submit}
-							type="button"
-							disabled={sending || disabled || !draft}
-							onClick={submit}
-							aria-label={t(enter ? "send" : "insert")}
-							title={t(enter ? "send" : "insert")}
-						>
-							{sending ? "…" : enter ? <ArrowUpwardIcon /> : t("insert")}
-						</button>
-					</div>
-				</div>
 			</div>
 			{overlay && (
 				// biome-ignore lint/a11y/noStaticElementInteractions: Escape from the review controls dismisses their containing sheet.
@@ -560,32 +519,41 @@ export function Terminal({
 							setReferences(false);
 						}}
 					/>
-					{reviewing ? (
+					{reviewing && review ? (
 						<form
 							className={s.review}
 							onSubmit={(e) => {
 								e.preventDefault();
-								if (review.trim() && insert(quoteText(paneName(pane), id, review))) setReview(undefined);
+								const text = review.text;
+								if (!text.trim()) return;
+								if (review.kind === "quote") {
+									if (insert?.(quoteText(paneName(pane), id, text))) setReview(undefined);
+								} else if (!disabled) {
+									jump();
+									queue.push({ text });
+									setReview(undefined);
+									direct.current?.focus({ preventScroll: true });
+								}
 							}}
 						>
 							<strong>
-								<ChatBubbleIcon />
-								{t("quote")} · {paneName(pane)}
+								{review.kind === "quote" ? <ChatBubbleIcon /> : <KeyboardIcon />}
+								{review.kind === "quote" ? `${t("quote")} · ${paneName(pane)}` : t("pasteTitle")}
 							</strong>
-							<p>{t("quoteHint")}</p>
+							<p>{review.kind === "quote" ? t("quoteHint") : t("pasteHint")}</p>
 							<textarea
-								value={review}
-								aria-label={t("output")}
+								value={review.text}
+								aria-label={review.kind === "quote" ? t("output") : t("pasteText")}
 								ref={preview}
-								onChange={(e) => setReview(e.target.value)}
+								onChange={(e) => setReview({ ...review, text: e.target.value })}
 								spellCheck={false}
 							/>
 							<div>
 								<button type="button" onClick={() => setReview(undefined)}>
 									{t("cancel")}
 								</button>
-								<button type="submit" disabled={!review.trim()}>
-									{t("addDraft")}
+								<button type="submit" disabled={!review.text.trim() || (review.kind === "paste" && disabled)}>
+									{review.kind === "quote" ? t("addDraft") : t("pasteInsert")}
 								</button>
 							</div>
 						</form>

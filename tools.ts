@@ -223,6 +223,7 @@ function runTool(session: string): HarnessTool {
 		structuredOutputSchema: ANSWER_SCHEMA,
 		execute: async ({ shell, command, timeout }) => {
 			const { pane } = await resolveShell(session, shell);
+			const terminal = pane.terminal_id || pane.pane_id;
 			if (process.env.PI_HERDR_MACHINE?.trim())
 				fail("run requires local shared files. Use send and capture on a remote machine.");
 			if (command !== undefined) {
@@ -233,7 +234,7 @@ function runTool(session: string): HarnessTool {
 					);
 			}
 			const result = await runCommand(await shellDirectory(pane), command, (timeout ?? 60) * 1000, (line) =>
-				sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }),
+				sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }, terminal),
 			);
 			const head = result.timedOut
 				? "Timed out. Omit command to collect the result"
@@ -276,7 +277,7 @@ function sendTool(session: string): HarnessTool {
 			if ((text === undefined || text === "") && (keys === undefined || keys.length === 0))
 				fail("give `text` or `keys` to send");
 			const { pane } = await resolveShell(session, shell);
-			await sendPaneInput({ pane: pane.pane_id, text, keys });
+			await sendPaneInput({ pane: pane.pane_id, text, keys }, pane.terminal_id || pane.pane_id);
 			await new Promise((done) => setTimeout(done, waitMs ?? 300));
 			const screen = stripAnsi(
 				(await herdr(["pane", "read", pane.pane_id, "--source", "recent-unwrapped", "--lines", "60"])) as string,

@@ -1,5 +1,5 @@
-// The person's Herdr settings row in Pi's Preferences. One preference has one control: a list of native rows.
 import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
+// The person's Herdr settings row in Pi's Preferences. One preference has one control: a list of native rows.
 import { ErrorLine, PickRow, RowList, SwitchRow, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { type PreferenceControlProps, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useState } from "react";
@@ -18,7 +18,7 @@ export function AppearancePicker({ label, description }: PreferenceControlProps)
 	const [failed, setFailed] = useState<string>();
 	const save = (next: typeof view) => {
 		setFailed(undefined);
-		void setView(next, BACKGROUND_CONTEXT).catch((error: unknown) =>
+		setView(next, BACKGROUND_CONTEXT).catch((error: unknown) =>
 			setFailed(error instanceof Error ? error.message : String(error)),
 		);
 	};

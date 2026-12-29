@@ -1,3 +1,15 @@
+## [0.5.0]
+
+### Changed
+
+- Remove the second bottom composer from the Herdr pane. The terminal screen is now the single input surface: click or tap it and type directly, including IME and mobile corrections. The status row provides **Keys**, **Copy output**, **History** and refresh actions without spending vertical space on an input box. Multiline paste still opens a review sheet and is sent literally when confirmed, never as a terminal command wrapper.
+- Add a direct-input hint under the terminal and hide it automatically on short panes. Keep the screen's live output, scrollback, history and frozen view readable in the released space.
+- Make the composer attention badge jump to the first blocked pane when clicked.
+- Add a **Back to chat** action in the Herdr header when the session area shows another tab, using Pi Roam's public `useSessionTabs`.
+- Serialize page input, split creation, management and agent-tool input with one per-pane lock. Agent tools pass the stable terminal ID they resolved to `send`/`run`; management and page writes share the same lock.
+- Extract browser-safe snapshot types (`types.ts`), identity checks (`identity.ts`) and pane locking (`pane-lock.ts`) from CLI code so page components do not import Node modules.
+- Fix preference and pane-action cleanup after the slash-menu revert; remove stale `copy` and `drafts` state from the panel.
+
 ## [0.4.0]
 
 ### Added

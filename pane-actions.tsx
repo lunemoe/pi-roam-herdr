@@ -5,7 +5,6 @@ import {
 	EditIcon,
 	KeepIcon,
 	KeepOffIcon,
-	LayersIcon,
 	MoveUpIcon,
 	OpenInFullIcon,
 	OpenInNewIcon,
@@ -34,8 +33,6 @@ type Props = {
 	dismiss: () => void;
 	manage: (payload: Record<string, string>) => void;
 	focus: (payload: Record<string, string>) => void;
-	copy: () => void;
-	copied: boolean;
 	refresh: () => void;
 	view: typeof defaults;
 	update: (changes: Partial<typeof defaults>) => void;
@@ -49,8 +46,6 @@ export function PaneActions({
 	dismiss,
 	manage,
 	focus,
-	copy,
-	copied,
 	refresh,
 	view,
 	update,
@@ -90,10 +85,6 @@ export function PaneActions({
 					<button type="button" onClick={togglePin}>
 						{pinned ? <KeepOffIcon /> : <KeepIcon />}
 						{t(pinned ? "unpin" : "pin")}
-					</button>
-					<button type="button" onClick={copy}>
-						{copied ? <CheckIcon /> : <LayersIcon />}
-						{t(copied ? "copied" : "copy")}
 					</button>
 					<button type="button" onClick={() => go("appearance")}>
 						<SettingsIcon />

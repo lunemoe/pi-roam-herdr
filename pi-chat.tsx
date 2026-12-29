@@ -1,6 +1,7 @@
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { type Command, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { useSessionTabs } from "@earendil-works/pi-roam/v1/web/coding";
 import {
 	type ComposerButtonProps,
 	type SideTabNameProps,
@@ -82,7 +83,11 @@ export function ComposerHerdr(props: ComposerButtonProps) {
 			title={title}
 			aria-label={t("openHerdr")}
 			data-herdr-attention={blocked || undefined}
-			onClick={() => side.open(HerdrPane)}
+			onClick={() => {
+				// Clicking the waiting badge should land on a blocked pane, not just the default session shell.
+				const waiting = presence.blocked[0];
+				side.open(HerdrPane, blocked && waiting ? waiting.terminal_id || waiting.pane_id : undefined);
+			}}
 		>
 			<HerdrMark />
 			{blocked > 0 && (
@@ -134,4 +139,13 @@ export function HerdrTabName({ session, value, onName }: SideTabNameProps<string
 		onName(name ? `Herdr · ${name.slice(0, 36)}` : undefined);
 	}, [name, onName]);
 	return null;
+}
+
+/** A way back from Herdr to the session's conversation, when the area shows a tab other than the transcript. */
+export function useReturnToChat(): (() => void) | undefined {
+	const tabs = useSessionTabs();
+	if (!tabs) return undefined;
+	const chat = tabs.views.find((view) => view.kind === "transcript");
+	if (!chat || chat.shown) return undefined;
+	return () => tabs.show(chat.pane);
 }

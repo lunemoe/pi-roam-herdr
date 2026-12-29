@@ -37,11 +37,7 @@ export function readAppearance(value: unknown): ViewSettings {
 	const v = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 	const size =
 		typeof v.size === "number" && Number.isInteger(v.size) && v.size >= 10 && v.size <= 22 ? v.size : defaults.size;
-	return {
-		size,
-		wrap: v.wrap !== false,
-		theme: v.theme === "day" || v.theme === "night" ? v.theme : "followPi",
-	};
+	return { size, wrap: v.wrap !== false, theme: v.theme === "day" || v.theme === "night" ? v.theme : "followPi" };
 }
 
 export function readPins(value: unknown): Pinned[] {

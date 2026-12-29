@@ -18,7 +18,8 @@ import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { errorText, herdr, herdrSnapshot } from "./herdr-cli.ts";
-import { freshPane, manage, validManage } from "./manage.ts";
+import { freshPane, TAB_ID } from "./identity.ts";
+import { manage, validManage } from "./manage.ts";
 import {
 	CLOSE_BAD_REQUEST,
 	CLOSE_FORBIDDEN,
@@ -31,6 +32,7 @@ import {
 } from "./observer.ts";
 import { openShell } from "./open-shell.ts";
 import { PANE_ID, sendPageInput, validAgent, validInput, WORKSPACE_ID } from "./pane-input.ts";
+import { withPaneLock } from "./pane-lock.ts";
 import {
 	ATTACH_PATH,
 	attachPath,
@@ -48,7 +50,6 @@ import { isShellName } from "./shell.ts";
 /** The Herdr tools' switches, a value per thing (`switchesValue`). */
 const HerdrSwitches = herdrPlugin.thingValue(HerdrToolsKind, "switches", switchesValue(HERDR_SWITCHES));
 
-const TAB_ID = /^w\d+:t\d+$/;
 const validText = (value: unknown, max: number): value is string =>
 	typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0");
 
@@ -223,20 +224,25 @@ export default defineFacet((host, self) => {
 								);
 								return json({ ok: true, pane: value.pane, ...(terminal ? { terminal } : {}) });
 							}
-							if (body.kind === "split") {
-								const snap = await herdrSnapshot(10_000);
-								if (!freshPane(snap, body.pane, body.terminal))
-									return json({ ok: false, error: `stale pane: ${body.pane} is not open with that terminal` });
-							}
-							const result = (await herdr(createArgs(body), { timeoutMs: 10_000 })) as {
-								root_pane?: { pane_id?: unknown };
-								pane?: { pane_id?: unknown };
+							const run = async () => {
+								if (body.kind === "split") {
+									const snap = await herdrSnapshot(10_000);
+									if (!freshPane(snap, body.pane, body.terminal))
+										return json({
+											ok: false,
+											error: `stale pane: ${body.pane} is not open with that terminal`,
+										});
+								}
+								const result = (await herdr(createArgs(body), { timeoutMs: 10_000 })) as {
+									root_pane?: { pane_id?: unknown };
+									pane?: { pane_id?: unknown };
+								};
+								const pane = body.kind === "split" ? result?.pane?.pane_id : result?.root_pane?.pane_id;
+								if (typeof pane !== "string" || pane === "")
+									return json({ ok: false, error: "Herdr created no pane" });
+								return json({ ok: true, pane });
 							};
-							const pane = body.kind === "split" ? result?.pane?.pane_id : result?.root_pane?.pane_id;
-							if (typeof pane !== "string" || pane === "") {
-								return json({ ok: false, error: "Herdr created no pane" });
-							}
-							return json({ ok: true, pane });
+							return body.kind === "split" ? await withPaneLock(body.pane, run) : await run();
 						} catch (error) {
 							return json({ ok: false, error: errorText(error) });
 						}

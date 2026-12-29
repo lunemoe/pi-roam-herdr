@@ -9,7 +9,7 @@ import {
 	TOKEN_SESSION,
 	TOKEN_SHELL,
 } from "./herdr-cli.ts";
-import { serialByKey } from "./pane-input.ts";
+import { serialByKey } from "./pane-lock.ts";
 import { isShellName, nextShellName } from "./shell.ts";
 
 const openSerial = serialByKey();

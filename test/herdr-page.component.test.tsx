@@ -188,41 +188,20 @@ describe("the Herdr pane", () => {
 		);
 	});
 
-	it("sends a line and Enter in one request, and a line alone when Enter after text is off", async () => {
+	it("types directly into the screen, sends keys, and copies the screen without a second composer", async () => {
 		const { page, posts } = await herdrPage();
 		await selectPane(page, "w1:p2");
-		const input = () =>
-			document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Type a command or message"]')!;
-		const send = page.screen.getByRole("button", { name: "Send" });
-		await page.user.type(input(), "echo hi");
-		input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
-		assert.equal(posts.length, 0, "confirming an IME candidate must not submit the command");
-		await page.user.click(send);
-		await waitFor(() => assert.equal(posts.length, 1), WAIT);
-		assert.deepEqual(posts[0], { pane: "w1:p2", terminal: "term_02", text: "echo hi", keys: ["enter"] });
-		await waitFor(() => assert.equal(input().value, ""), WAIT);
+		assert.equal(document.querySelector('textarea[aria-label="Type a command or message"]'), null);
+		assert.equal(page.screen.queryByRole("button", { name: "Send" }), null);
+		await page.user.click(document.querySelector("pre")!);
+		await page.user.keyboard("echo hi{Enter}");
 		await waitFor(
-			async () =>
-				assert.deepEqual(herdrTokens(await herdrCalls(), "w1:p2"), [{ text: "echo hi" }, { key: "enter" }]),
+			() => assert.deepEqual(postedTokens(posts, "w1:p2"), [{ text: "echo hi" }, { key: "enter" }]),
 			WAIT,
 		);
-
-		await page.user.click(page.screen.getByRole("button", { name: /Enter after text/ }));
-		await page.user.type(input(), "second line");
-		await page.user.keyboard("{Enter}");
-		await waitFor(() => assert.equal(posts.length, 2), WAIT);
-		assert.deepEqual(posts[1], { pane: "w1:p2", terminal: "term_02", text: "second line" });
-		await waitFor(
-			async () =>
-				assert.deepEqual(herdrTokens(await herdrCalls(), "w1:p2"), [
-					{ text: "echo hi" },
-					{ key: "enter" },
-					{ text: "second line" },
-				]),
-			WAIT,
-		);
+		assert.ok(posts.every((post) => post.terminal === "term_02"));
+		assert.equal(page.screen.getByRole("button", { name: "Copy output" }).hasAttribute("disabled"), false);
 	});
-
 	it("sends a quick key button as one key to the picked pane", async () => {
 		const { page, posts } = await herdrPage();
 		await selectPane(page, "w1:p2");
@@ -248,26 +227,21 @@ describe("the Herdr pane", () => {
 		);
 	});
 
-	it("uses a compact switcher, keeps separate drafts and filters by session", async () => {
+	it("uses a compact switcher and filters by session without a second input surface", async () => {
 		const { page } = await herdrPage();
-		const input = () =>
-			page.screen.getByRole("textbox", { name: "Type a command or message" }) as HTMLTextAreaElement;
-		await page.user.type(input(), "echo private");
 		const host = document.querySelector<HTMLElement>("[data-herdr-host]")!;
 		host.style.width = "356px";
 		host.style.height = "420px";
 		await waitFor(() => assert.equal(document.querySelector("nav"), null), WAIT);
 		assert.ok(document.querySelector("pre")!.clientHeight > 240);
+		assert.equal(document.querySelector('textarea[aria-label="Type a command or message"]'), null);
 		const open = async () => page.user.click(page.screen.getByRole("button", { name: "Switch pane" }));
 		await open();
 		await page.user.click(page.screen.getByRole("button", { name: "This session" }));
 		assert.equal(page.screen.queryByRole("button", { name: /w1:p1/ }), null);
 		await page.user.click(page.screen.getByRole("button", { name: "All" }));
 		await selectPane(page, "w1:p1");
-		assert.equal(input().value, "");
-		await open();
-		await selectPane(page, "w1:p2");
-		assert.equal(input().value, "echo private");
+		assert.equal(document.querySelector("code")?.textContent, "w1:p1");
 	});
 	it("receives a full observer frame and applies a delta, then opens history", async () => {
 		const { page } = await herdrPage();
@@ -297,15 +271,14 @@ describe("the Herdr pane", () => {
 		document.activeElement?.dispatchEvent(
 			new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
 		);
+		const pastePreview = (await page.screen.findByRole("textbox", { name: "Text to paste" })) as HTMLTextAreaElement;
+		assert.equal(pastePreview.value, "echo a\necho b");
+		assert.equal(posts.length, 0, "multiline paste waits for confirmation");
+		await page.user.click(button("Insert into terminal"));
 		await waitFor(
-			() =>
-				assert.equal(
-					(page.screen.getByRole("textbox", { name: "Type a command or message" }) as HTMLTextAreaElement).value,
-					"echo a\necho b",
-				),
+			() => assert.deepEqual(posts, [{ pane: "w1:p2", terminal: "term_02", text: "echo a\necho b" }]),
 			WAIT,
 		);
-		assert.equal(posts.length, 0);
 		await page.user.click(button("Create in Herdr"));
 		await page.user.click(button("Split right"));
 		await waitFor(() => assert.equal(document.querySelector("pre")?.textContent, "fresh shell"), WAIT);
@@ -441,6 +414,18 @@ describe("the Herdr pane", () => {
 		assert.equal(host.scrollWidth, host.clientWidth);
 		await page.user.click(esc);
 		await waitFor(() => assert.deepEqual(posts, [{ pane: "w1:p2", terminal: "term_02", keys: ["esc"] }]), WAIT);
+	});
+	it("uses the terminal action row to toggle keys, copy output and open history", async () => {
+		const { page } = await herdrPage();
+		await selectPane(page, "w1:p2");
+		const button = (name: string) => page.screen.getByRole("button", { name });
+		await page.user.click(button("Extra keys"));
+		assert.ok(page.screen.getByRole("button", { name: "Ctrl+C" }));
+		await page.user.click(button("Extra keys"));
+		assert.equal(page.screen.queryByRole("button", { name: "Ctrl+C" }), null);
+		await page.user.click(button("Copy output"));
+		await page.user.click(button("Refresh output"));
+		await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes("npm test")), WAIT);
 	});
 });
 

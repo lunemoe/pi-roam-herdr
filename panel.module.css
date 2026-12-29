@@ -124,8 +124,6 @@
 .folder,
 .bar,
 .meta,
-.compose,
-.field,
 .keys,
 .alert,
 .zoom,
@@ -658,7 +656,7 @@
 }
 .meta {
 	font-size: 11.5px;
-	gap: 7px;
+	gap: 4px;
 	color: var(--sub);
 	padding: 0 11px 0 16px;
 	height: 37px;
@@ -712,12 +710,11 @@
 	width: 16px;
 	height: 16px;
 }
-.compose,
 .keys {
 	background: var(--base);
 }
 .keys {
-	padding: 3px 10px 7px;
+	padding: 5px 10px 6px;
 	overflow: auto;
 	scrollbar-width: thin;
 	gap: 5px;
@@ -733,66 +730,15 @@
 	flex: none;
 	white-space: nowrap;
 }
-.compose {
-	padding: 0 10px 11px;
-	gap: 6px;
-}
-.compose > .icon {
-	width: 30px;
-	height: 36px;
-}
-.compose > .icon svg {
-	width: 21px;
-	height: 21px;
-}
-.field {
-	flex: 1;
-	gap: 4px;
-	background: var(--paper);
-	border: 1px solid color-mix(in srgb, var(--ink) 17%, transparent);
-	border-radius: 12px;
-	padding: 5px 6px 5px 12px;
-	box-shadow: 0 1px 3px #00000008;
-}
-.field:focus-within {
-	border-color: var(--accent);
-	box-shadow: 0 0 0 3px var(--herdr-tint);
-}
-.field textarea {
-	color: var(--ink);
-	caret-color: var(--accent);
-	font: 13px / 1.5 var(--mono);
-	flex: 1;
-	outline: none;
-	resize: none;
-	white-space: pre-wrap;
-	scrollbar-width: thin;
-	max-height: 24cqh;
-	min-height: 20px;
-	field-sizing: content;
-}
-.field textarea::placeholder {
+.directHint {
+	margin: 0;
+	padding: 5px 12px 7px;
+	border-top: 1px solid var(--line);
+	background: var(--base);
 	color: var(--sub);
-}
-.field .icon[aria-pressed="true"] {
-	color: var(--accent);
-	background: var(--herdr-tint);
-}
-.field .submit {
-	background: var(--accent);
-	color: var(--paper);
-	font-weight: 600;
-	font-size: 12px;
-	min-width: 30px;
-	height: 30px;
-	padding: 0 6px;
-	border-radius: 8px;
-}
-.field .submit:enabled:hover {
-	background: color-mix(in srgb, var(--accent) 82%, var(--ink));
-}
-.field .submit:disabled {
-	opacity: 0.55;
+	font-size: 11px;
+	line-height: 1.35;
+	flex: none;
 }
 .pop .danger,
 .pop .danger svg {
@@ -929,10 +875,6 @@
 		padding-inline: 12px 6px;
 		gap: 5px;
 	}
-	.compose {
-		padding: 0 8px 9px 6px;
-		gap: 4px;
-	}
 	.bar .status {
 		font-size: 0;
 		gap: 0;
@@ -945,11 +887,12 @@
 @container (width < 360px) {
 	.mark,
 	.direct,
+	.sync,
 	.bar .status {
 		display: none;
 	}
 	.meta code {
-		font-size: 10px;
+		display: none;
 	}
 	.panel .title {
 		gap: 0;
@@ -984,21 +927,17 @@
 	.path {
 		display: none;
 	}
-	.compose {
-		padding: 4px 6px;
-	}
-	.field {
-		padding-block: 2px;
-	}
 	.meta {
 		height: 27px;
+	}
+	.directHint {
+		display: none;
 	}
 }
 
 @media (pointer: coarse) {
 	.panel .icon,
-	.panel .keys button,
-	.panel .submit {
+	.panel .keys button {
 		min-width: 40px;
 		min-height: 40px;
 	}
@@ -1010,7 +949,6 @@
 	.pop button {
 		min-height: 44px;
 	}
-	.panel .field textarea,
 	.panel input {
 		font-size: 16px;
 	}
@@ -1042,6 +980,11 @@
 	}
 	.panel .keys button {
 		min-height: 32px;
+	}
+}
+@container (height < 560px) {
+	.directHint {
+		display: none;
 	}
 }
 @container (height < 390px) {

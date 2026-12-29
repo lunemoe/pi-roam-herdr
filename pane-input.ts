@@ -1,8 +1,9 @@
 import { herdr, herdrSnapshot } from "./herdr-cli.ts";
-import { freshPane } from "./manage.ts";
+import { freshPane, PANE_ID } from "./identity.ts";
+import { withPaneLock } from "./pane-lock.ts";
 
-export const PANE_ID = /^w\d+:p\d+$/;
-export const WORKSPACE_ID = /^w\d+$/;
+export { PANE_ID, WORKSPACE_ID } from "./identity.ts";
+export { serialByKey } from "./pane-lock.ts";
 export const validAgent = (name: string) => PANE_ID.test(name) || /^[a-z][a-z0-9_-]{0,31}$/.test(name);
 const KEY_NAME = /^[a-z0-9_][a-z0-9_-]*(?:\+[a-z0-9_-]+)*$/i;
 
@@ -24,42 +25,37 @@ export function validInput(body: unknown): body is PaneInput {
 	return !!text || !!keys?.length;
 }
 
-/** One writer per pane in this host. Other panes proceed independently. */
-export function serialByKey() {
-	const tails = new Map<string, Promise<void>>();
-	return async function serial<T>(key: string, task: () => Promise<T>): Promise<T> {
-		const next = (tails.get(key) ?? Promise.resolve()).then(task);
-		const done = next.then(
-			() => {},
-			() => {},
-		);
-		tails.set(key, done);
-		try {
-			return await next;
-		} finally {
-			if (tails.get(key) === done) tails.delete(key);
-		}
-	};
-}
-const write = serialByKey();
-/** Page input names the exact terminal it saw. Agent tools keep the snapshot-checked path below. */
-export async function sendPageInput(input: PaneInput, terminal: string) {
-	const snapshot = await herdrSnapshot(10_000);
-	if (!freshPane(snapshot, input.pane, terminal))
-		throw new Error(`stale pane: ${input.pane} is not open with that terminal`);
-	return sendPaneInput(input);
-}
-export async function sendPaneInput(input: PaneInput) {
+async function writeInput(input: PaneInput) {
 	if (!validInput(input)) throw new Error("Invalid Herdr pane input");
 	const { pane, text, keys } = input;
-	await write(pane, async () => {
-		const options = { timeoutMs: 10_000 };
-		// Herdr admits text and Enter together, including when a shell starts another program on Enter.
-		if (text && keys?.length === 1 && keys[0] === "enter") {
-			await herdr(["pane", "run", pane, text], options);
-			return;
+	const options = { timeoutMs: 10_000 };
+	// Herdr admits text and Enter together, including when a shell starts another program on Enter.
+	if (text && keys?.length === 1 && keys[0] === "enter") {
+		await herdr(["pane", "run", pane, text], options);
+		return;
+	}
+	if (text) await herdr(["pane", "send-text", pane, text], options);
+	if (keys?.length) await herdr(["pane", "send-keys", pane, ...keys], options);
+}
+
+/** Agent tools pass the terminal they resolved. The fresh check and the write share the pane lock with management. */
+export async function sendPaneInput(input: PaneInput, terminal?: string) {
+	await withPaneLock(input.pane, async () => {
+		if (terminal !== undefined) {
+			const snapshot = await herdrSnapshot(10_000);
+			if (!freshPane(snapshot, input.pane, terminal))
+				throw new Error(`stale pane: ${input.pane} is not open with that terminal`);
 		}
-		if (text) await herdr(["pane", "send-text", pane, text], options);
-		if (keys?.length) await herdr(["pane", "send-keys", pane, ...keys], options);
+		await writeInput(input);
+	});
+}
+
+/** Page input names the exact terminal it saw; checking and writing share the pane lock. */
+export async function sendPageInput(input: PaneInput, terminal: string) {
+	await withPaneLock(input.pane, async () => {
+		const snapshot = await herdrSnapshot(10_000);
+		if (!freshPane(snapshot, input.pane, terminal))
+			throw new Error(`stale pane: ${input.pane} is not open with that terminal`);
+		await writeInput(input);
 	});
 }

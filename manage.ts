@@ -3,9 +3,8 @@
 // terminal the page saw (`terminal_id`, an opaque identity): a pane id can be reused, a terminal cannot.
 
 import { errorText, type HerdrPane, type HerdrSnapshot, herdr, herdrSnapshot } from "./herdr-cli.ts";
-import { PANE_ID, WORKSPACE_ID } from "./pane-input.ts";
-
-const TAB_ID = /^w\d+:t\d+$/;
+import { freshPane, PANE_ID, TAB_ID, WORKSPACE_ID } from "./identity.ts";
+import { withPaneLock } from "./pane-lock.ts";
 
 const validText = (value: unknown, max: number): value is string =>
 	typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0");
@@ -46,16 +45,6 @@ export function validManage(body: unknown): body is ManageRequest {
 	}
 }
 
-/** The pane of `snapshot` with this id and this exact terminal id, or `undefined` if it is gone or replaced. */
-export function freshPane(snapshot: HerdrSnapshot, paneId: string, terminalId: string): HerdrPane | undefined {
-	const pane = (snapshot.panes ?? []).find((candidate) => candidate.pane_id === paneId);
-	if (pane === undefined) return undefined;
-	if (typeof pane.terminal_id !== "string" || pane.terminal_id === "" || pane.terminal_id !== terminalId) {
-		return undefined;
-	}
-	return pane;
-}
-
 /** The Herdr CLI arguments for `request` against `pane` (the fresh snapshot's pane), deriving ids server-side. */
 export function manageCommand(
 	request: ManageRequest,
@@ -88,24 +77,26 @@ export function manageCommand(
 	}
 }
 
-/** Runs one validated manage request: a fresh snapshot check, then the one Herdr write. Never throws. */
+/** Runs one validated manage request under the pane lock: a fresh snapshot check, then the one Herdr write. Never throws. */
 export async function manage(request: ManageRequest): Promise<ManageResult> {
-	let snapshot: HerdrSnapshot;
-	try {
-		snapshot = await herdrSnapshot(10_000);
-	} catch (error) {
-		return { ok: false, error: errorText(error) };
-	}
-	const pane = freshPane(snapshot, request.pane, request.terminal);
-	if (pane === undefined) {
-		return { ok: false, error: `stale pane: ${request.pane} is not open with that terminal` };
-	}
-	const command = manageCommand(request, pane);
-	if (!command.ok) return { ok: false, error: command.error };
-	try {
-		await herdr(command.args, { timeoutMs: 10_000 });
-		return { ok: true };
-	} catch (error) {
-		return { ok: false, error: errorText(error) };
-	}
+	return withPaneLock(request.pane, async () => {
+		let snapshot: HerdrSnapshot;
+		try {
+			snapshot = await herdrSnapshot(10_000);
+		} catch (error) {
+			return { ok: false, error: errorText(error) };
+		}
+		const pane = freshPane(snapshot, request.pane, request.terminal);
+		if (pane === undefined) {
+			return { ok: false, error: `stale pane: ${request.pane} is not open with that terminal` };
+		}
+		const command = manageCommand(request, pane);
+		if (!command.ok) return { ok: false, error: command.error };
+		try {
+			await herdr(command.args, { timeoutMs: 10_000 });
+			return { ok: true };
+		} catch (error) {
+			return { ok: false, error: errorText(error) };
+		}
+	});
 }

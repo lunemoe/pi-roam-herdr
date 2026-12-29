@@ -1,5 +1,6 @@
 import {
 	AddIcon,
+	ChatBubbleIcon,
 	CloseIcon,
 	FolderIcon,
 	KeepIcon,
@@ -24,7 +25,7 @@ import { belongs, groupsOf, locationOf, paneKey, paneName, type Scope, selectPan
 import { PaneActions } from "./pane-actions.tsx";
 import s from "./panel.module.css";
 import { CREATE_PATH, FOCUS_PATH, MANAGE_PATH, STATE_PATH } from "./paths.ts";
-import { HerdrMark, paneCommands, usePiDraft, useTabLabel } from "./pi-chat.tsx";
+import { HerdrMark, paneCommands, usePiDraft, useReturnToChat, useTabLabel } from "./pi-chat.tsx";
 import { useHerdrFiles } from "./pi-files.tsx";
 import { shortcuts, useAppearance, useFavorites } from "./preferences.ts";
 import { Terminal } from "./terminal.tsx";
@@ -51,13 +52,7 @@ function Panel({ session, conversation, route }: Props) {
 	const [menu, setMenu] = useState<"switch" | "new" | "more">();
 	const [busy, setBusy] = useState<"focus" | "create" | "manage">();
 	const [problem, setProblem] = useState("");
-	const [drafts] = useState(() => new Map<string, string>());
-
-	const [enter, setEnter] = useState(true);
-
 	const [find, setFind] = useState(false);
-	const [copied, setCopied] = useState(false);
-	const copy = useRef("");
 	const [awaiting, setAwaiting] = useState<{ pane: string; terminal?: string }>();
 	const [changed, setChanged] = useState<{ id: string; tab: string; closed: boolean }>();
 	useLayoutEffect(() => {
@@ -85,6 +80,7 @@ function Panel({ session, conversation, route }: Props) {
 	const panes = snapshot.panes ?? [];
 	const files = useHerdrFiles(session, conversation, body?.local === true, selected ? locationOf(selected) : "");
 	const insert = usePiDraft(session, conversation);
+	const returnToChat = useReturnToChat();
 	const [quoteRequest, requestQuote] = useState(0);
 	const waiting = panes.filter((p) => p.agent_status === "blocked");
 	const next =
@@ -126,11 +122,6 @@ function Panel({ session, conversation, route }: Props) {
 		}, 7000);
 		return () => clearTimeout(timer);
 	}, [awaiting, gone]);
-	useEffect(() => {
-		if (!copied) return;
-		const id = setTimeout(() => setCopied(false), 1500);
-		return () => clearTimeout(id);
-	}, [copied]);
 	const workspace = snapshot.workspaces?.find((w) => w.workspace_id === selected?.workspace_id);
 	const tab = snapshot.tabs?.find((item) => item.tab_id === selected?.tab_id);
 	const rail = !compact && !hide;
@@ -192,10 +183,7 @@ function Panel({ session, conversation, route }: Props) {
 			await postJson(MANAGE_PATH, { ...payload, pane: selected.pane_id, terminal: selected.terminal_id });
 			if (key && (payload.action === "close" || payload.action === "move"))
 				setChanged({ id: key, tab: selected.tab_id, closed: payload.action === "close" });
-			if (payload.action === "close" && key) {
-				drafts.delete(key);
-				if (pinned && key) pin(key);
-			}
+			if (payload.action === "close" && key && pinned) pin(key);
 			refresh.current();
 		} catch (err) {
 			setMenu(undefined);
@@ -247,6 +235,11 @@ function Panel({ session, conversation, route }: Props) {
 							onClick={() => setHide(!hide)}
 						>
 							<ViewColumn2Icon />
+						</IconButton>
+					)}
+					{returnToChat && (
+						<IconButton label={t("backToChat")} onClick={returnToChat}>
+							<ChatBubbleIcon />
 						</IconButton>
 					)}
 					<button
@@ -345,7 +338,7 @@ function Panel({ session, conversation, route }: Props) {
 					<Terminal
 						key={`${selected.pane_id}/${key}`}
 						pane={selected}
-						{...{ size, wrap, find, copy, drafts, visible, enter, setEnter, files, insert, quoteRequest }}
+						{...{ size, wrap, find, visible, files, insert, quoteRequest }}
 						disconnected={transitioning || !!error || !!awaiting || busy === "create" || busy === "manage"}
 						closeFind={() => setFind(false)}
 					/>
@@ -403,7 +396,7 @@ function Panel({ session, conversation, route }: Props) {
 							<PaneActions
 								key={key}
 								pane={selected}
-								{...{ snapshot, view, update, copied, dismiss, manage, pinned }}
+								{...{ snapshot, view, update, dismiss, manage, pinned }}
 								disabled={unavailable}
 								togglePin={() => {
 									if (key) pin(key, label);
@@ -413,15 +406,6 @@ function Panel({ session, conversation, route }: Props) {
 								refresh={() => {
 									refresh.current();
 									dismiss();
-								}}
-								copy={async () => {
-									try {
-										await navigator.clipboard.writeText(copy.current);
-										setCopied(true);
-									} catch {
-										setProblem(t("copyFailed"));
-										dismiss();
-									}
 								}}
 							/>
 						)
