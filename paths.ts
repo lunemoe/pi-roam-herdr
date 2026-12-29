@@ -5,11 +5,25 @@ import { herdrPlugin } from "./plugin.ts";
 /** `GET`: the Herdr session snapshot (workspaces, tabs, panes, agents), read-only. */
 export const STATE_PATH = herdrPlugin.route("state");
 
-/** `GET ?pane=<pane id>&lines=<n>&source=visible|recent`: a pane's screen text, read-only. */
+/** `GET ?pane=<pane id>&lines=<n>&source=visible|recent&format=text|ansi`: a pane's screen text, read-only. */
 export const PANE_PATH = herdrPlugin.route("pane");
 
 /** `POST { pane, text?, keys? }`: type literal text and/or press keys in a Herdr pane (input from the page). */
 export const INPUT_PATH = herdrPlugin.route("input");
 
-/** `POST { workspace }` or `{ agent }`: focus that workspace or agent in Herdr. */
+/** `POST { kind, ... }`: create a workspace, tab or split pane in Herdr without focusing it. */
+export const CREATE_PATH = herdrPlugin.route("create");
+
+/** `POST { workspace }`, `{ agent }` or `{ tab }`: focus that workspace, agent or tab in Herdr. */
 export const FOCUS_PATH = herdrPlugin.route("focus");
+
+/** `POST { pane, cols, rows }`: an owner-only, single-use URL for a pane's read-only live frames socket. */
+export const ATTACH_PATH = herdrPlugin.route("attach");
+
+/**
+ * The live frames socket's path for `pane`: the URL token is issued for this exact path only (the size travels in the
+ * query beside the token). `encodeURIComponent`, as the request path Chord matches is percent-encoded.
+ */
+export function attachPath(pane: string): string {
+	return `${ATTACH_PATH}/${encodeURIComponent(pane)}`;
+}

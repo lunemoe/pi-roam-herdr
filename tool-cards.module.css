@@ -1,0 +1,31 @@
+.link {
+	display: inline-flex;
+	max-width: 100%;
+	align-items: center;
+	gap: 8px;
+	background: var(--semantic-color-background-canvas);
+	color: var(--semantic-color-text-primary);
+	border: 1px solid var(--semantic-color-border-secondary);
+	border-radius: 8px;
+	font: inherit;
+	padding: 7px 10px;
+	cursor: pointer;
+}
+.link svg {
+	width: 16px;
+	height: 16px;
+	flex: none;
+}
+.link strong {
+	font-weight: 550;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.link code {
+	color: var(--semantic-color-text-secondary);
+	font-size: 11px;
+}
+.link:hover {
+	background: color-mix(in srgb, currentColor 6%, transparent);
+}

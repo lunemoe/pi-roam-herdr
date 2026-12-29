@@ -10,28 +10,32 @@ import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { SessionParts } from "@earendil-works/pi-roam/v1/web/transcript";
 import { waitFor } from "@testing-library/dom";
+import { useState } from "react";
 import { HerdrPane } from "../contract.web.ts";
 import { INPUT_PATH } from "../paths.ts";
-import { herdrCalls, ownerToken, setupHerdr } from "./herdr-page.node.ts";
+import { herdrCalls, ownerToken, removePane, setupHerdr } from "./herdr-page.node.ts";
 
 type Posted = { readonly pane: string; readonly text?: string; readonly keys?: readonly string[] };
 
-const SCREENS: Readonly<Record<string, string>> = { "w1:p1": "one\n", "w1:p2": "two\n" };
+const SCREENS: Readonly<Record<string, string>> = { "w1:p1": "one\n", "w1:p2": "npm test" };
 const WAIT = { timeout: 5000 };
 
 /** Draws the plugin's own side entry, as a session's side area hosts it. */
 function HerdrPaneHost() {
+	const [piece, setPiece] = useState<readonly string[]>([]);
 	const parts = useRegistry(SessionParts);
 	const entry = parts?.find((part) => part.slot === "side" && part.part === HerdrPane.part);
 	if (entry === undefined || entry.slot !== "side") return null;
 	const Component = entry.component;
 	return (
-		<Component
-			session={"session:test" as never}
-			conversation={"conversation:test" as never}
-			piece={[]}
-			onPiece={() => {}}
-		/>
+		<div data-herdr-host="" style={{ display: "flex", width: "100vw", height: "100vh", flexDirection: "column" }}>
+			<Component
+				session={"session:test" as never}
+				conversation={"conversation:test" as never}
+				piece={piece}
+				onPiece={setPiece}
+			/>
+		</div>
 	);
 }
 
@@ -52,26 +56,17 @@ async function herdrPage() {
 	const page = await componentPage({ as: "owner" });
 	sessionStorage.setItem(PAGE_SIGN_IN_STORAGE, await ownerToken(page.person));
 	page.render(<HerdrPaneHost />);
-	await waitFor(() => assert.ok(page.screen.queryByText("Main") !== null, "the snapshot is drawn"), WAIT);
+	await waitFor(
+		() => assert.ok(document.querySelector("pre")?.textContent?.includes("npm test"), "the snapshot is drawn"),
+		WAIT,
+	);
 	return { page, posts };
 }
 
 /** Clicks the pane's button by its pane ID and waits for its terminal to show its screen. */
 async function selectPane(page: Awaited<ReturnType<typeof componentPage>>, paneId: string) {
 	await page.user.click(await page.screen.findByRole("button", { name: new RegExp(paneId) }));
-	await waitFor(
-		() =>
-			assert.ok(
-				document.querySelector('textarea[aria-label="Herdr terminal: click and type into the pane"]') !== null,
-				"the terminal shows",
-			),
-		WAIT,
-	);
-	await waitFor(() => {
-		const terminal = document.querySelector("textarea");
-		assert.equal(terminal?.value, SCREENS[paneId]);
-		assert.equal(terminal?.getAttribute("aria-disabled"), "false", "the terminal accepts input");
-	}, WAIT);
+	await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes(SCREENS[paneId])), WAIT);
 }
 
 /** One token of what reached Herdr, or what the page posted. */
@@ -124,10 +119,10 @@ function herdrTokens(calls: readonly string[][], pane: string): Token[] {
 describe("the Herdr pane", () => {
 	it("selects a pane by its ID and reads that pane", async () => {
 		const { page } = await herdrPage();
-		assert.ok(document.querySelector("textarea") === null, "no terminal before a pane is picked");
+		assert.equal(document.querySelector("code")?.textContent, "w1:p2", "prefers this session over Herdr focus");
 		await selectPane(page, "w1:p2");
 		assert.equal(document.querySelector("code")?.textContent, "w1:p2");
-		assert.equal(page.screen.getByRole("button", { name: /w1:p2/ }).getAttribute("aria-pressed"), "true");
+		assert.equal(page.screen.getByRole("button", { name: /w1:p2/ }).getAttribute("aria-current"), "true");
 		await waitFor(
 			async () =>
 				assert.ok(
@@ -137,7 +132,7 @@ describe("the Herdr pane", () => {
 			WAIT,
 		);
 		await page.user.click(page.screen.getByRole("button", { name: /w1:p1/ }));
-		await waitFor(() => assert.equal(document.querySelector("textarea")?.value, "one\n"), WAIT);
+		await waitFor(() => assert.equal(document.querySelector("pre")?.textContent, "one\n"), WAIT);
 		assert.equal(document.querySelector("code")?.textContent, "w1:p1");
 		await waitFor(
 			async () =>
@@ -152,7 +147,8 @@ describe("the Herdr pane", () => {
 	it("sends a line and Enter in one request, and a line alone when Enter after text is off", async () => {
 		const { page, posts } = await herdrPage();
 		await selectPane(page, "w1:p2");
-		const input = () => document.querySelector<HTMLInputElement>('input[type="text"]')!;
+		const input = () =>
+			document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Type a command or message"]')!;
 		const send = page.screen.getByRole("button", { name: "Send" });
 		await page.user.type(input(), "echo hi");
 		input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
@@ -167,7 +163,7 @@ describe("the Herdr pane", () => {
 			WAIT,
 		);
 
-		await page.user.click(page.screen.getByRole("checkbox", { name: /Enter after text/ }));
+		await page.user.click(page.screen.getByRole("button", { name: /Enter after text/ }));
 		await page.user.type(input(), "second line");
 		await page.user.keyboard("{Enter}");
 		await waitFor(() => assert.equal(posts.length, 2), WAIT);
@@ -186,6 +182,7 @@ describe("the Herdr pane", () => {
 	it("sends a quick key button as one key to the picked pane", async () => {
 		const { page, posts } = await herdrPage();
 		await selectPane(page, "w1:p2");
+		await page.user.click(page.screen.getByRole("button", { name: "Extra keys" }));
 		await page.user.click(page.screen.getByRole("button", { name: "Esc" }));
 		await waitFor(() => assert.equal(posts.length, 1), WAIT);
 		assert.deepEqual(posts[0], { pane: "w1:p2", keys: ["esc"] });
@@ -195,9 +192,7 @@ describe("the Herdr pane", () => {
 	it("sends direct keyboard input to the picked pane in the order it was typed", async () => {
 		const { page, posts } = await herdrPage();
 		await selectPane(page, "w1:p2");
-		const terminal = document.querySelector<HTMLTextAreaElement>(
-			'textarea[aria-label="Herdr terminal: click and type into the pane"]',
-		)!;
+		const terminal = document.querySelector("pre")!;
 		await page.user.click(terminal);
 		await page.user.keyboard("ab{Enter}cd");
 		const expected = [{ text: "ab" }, { key: "enter" }, { text: "cd" }];
@@ -207,5 +202,93 @@ describe("the Herdr pane", () => {
 			posts.every((post) => post.pane === "w1:p2"),
 			"every request targets the picked pane",
 		);
+	});
+
+	it("uses a compact switcher, keeps separate drafts and filters by session", async () => {
+		const { page } = await herdrPage();
+		const input = () =>
+			page.screen.getByRole("textbox", { name: "Type a command or message" }) as HTMLTextAreaElement;
+		await page.user.type(input(), "echo private");
+		const host = document.querySelector<HTMLElement>("[data-herdr-host]")!;
+		host.style.width = "356px";
+		host.style.height = "420px";
+		await waitFor(() => assert.equal(document.querySelector("nav"), null), WAIT);
+		assert.ok(document.querySelector("pre")!.clientHeight > 240);
+		const open = async () => page.user.click(page.screen.getByRole("button", { name: "Switch pane" }));
+		await open();
+		await page.user.click(page.screen.getByRole("button", { name: "This session" }));
+		assert.equal(page.screen.queryByRole("button", { name: /w1:p1/ }), null);
+		await page.user.click(page.screen.getByRole("button", { name: "All" }));
+		await selectPane(page, "w1:p1");
+		assert.equal(input().value, "");
+		await open();
+		await selectPane(page, "w1:p2");
+		assert.equal(input().value, "echo private");
+	});
+	it("receives a full observer frame and applies a delta, then opens history", async () => {
+		const { page } = await herdrPage();
+		await page.user.click(page.screen.getByRole("button", { name: "Needs input" }));
+		await page.user.click(page.screen.getByRole("button", { name: /w1:p3/ }));
+		await waitFor(
+			() => assert.ok(document.querySelector("pre[data-stream=true]")?.textContent?.includes("Build\nFinished")),
+			WAIT,
+		);
+		await page.user.click(page.screen.getByRole("button", { name: "History" }));
+		await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes("ready")), WAIT);
+		await page.user.click(page.screen.getByRole("button", { name: "Jump to latest" }));
+		await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes("Finished")), WAIT);
+	});
+	it("finds matching output, reviews multiline paste before sending, and selects the newly created split", async () => {
+		const { page, posts } = await herdrPage();
+		const button = (name: string) => page.screen.getByRole("button", { name });
+		await page.user.click(button("Find in output"));
+		await page.user.keyboard("npm");
+		assert.equal(document.querySelectorAll("[data-hit]").length, 2);
+		await page.user.keyboard("{Enter}");
+		assert.match(document.querySelector("[data-hit=current]")!.textContent ?? "", /npm test/);
+		await page.user.keyboard("{Escape}");
+		await page.user.click(document.querySelector("pre")!);
+		const clipboardData = new DataTransfer();
+		clipboardData.setData("text/plain", "echo a\necho b");
+		document.activeElement?.dispatchEvent(
+			new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+		);
+		await waitFor(
+			() =>
+				assert.equal(
+					(page.screen.getByRole("textbox", { name: "Type a command or message" }) as HTMLTextAreaElement).value,
+					"echo a\necho b",
+				),
+			WAIT,
+		);
+		assert.equal(posts.length, 0);
+		await page.user.click(button("Create in Herdr"));
+		await page.user.click(button("Split right"));
+		await waitFor(() => assert.equal(document.querySelector("pre")?.textContent, "fresh shell"), WAIT);
+		assert.equal(document.querySelector("code")?.textContent, "w1:p4");
+	});
+
+	it("commits direct IME text once, supports mobile deletion and leaves a closed pane disconnected", async () => {
+		const { page, posts } = await herdrPage();
+		await page.user.click(document.querySelector("pre")!);
+		const field = document.activeElement as HTMLTextAreaElement;
+		assert.equal(field.getAttribute("aria-label"), "Direct input");
+		field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+		field.value = "pin";
+		field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+		field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
+		assert.equal(posts.length, 0);
+		field.value = "拼";
+		field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "拼" }));
+		field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+		field.value = "";
+		field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+		await waitFor(() => assert.deepEqual(postedTokens(posts, "w1:p2"), [{ text: "拼" }, { key: "backspace" }]), WAIT);
+		await removePane("w1:p2");
+		await page.user.click(page.screen.getByRole("button", { name: "More actions" }));
+		await page.user.click(page.screen.getByRole("button", { name: "Refresh pane list" }));
+		await waitFor(() => assert.ok(page.screen.queryByText("This pane is no longer available")), WAIT);
+		assert.equal(document.querySelector("textarea"), null);
+		assert.equal(posts.length, 2);
 	});
 });

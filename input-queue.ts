@@ -24,6 +24,9 @@ export function inputQueue(send: (input: Input) => Promise<void>, failed: (error
 		}
 	}
 	return {
+		discard() {
+			queue.length = 0;
+		},
 		resume() {
 			paused = false;
 		},

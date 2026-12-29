@@ -7,9 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
-import { owner, person, type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
-import { FOCUS_PATH, INPUT_PATH, PANE_PATH, STATE_PATH } from "../paths.ts";
+import { BACKGROUND_CONTEXT as context, type PersonId, type SignInId } from "@earendil-works/pi-roam/v1";
+import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
+import { owner, person, type TestServer, testServer, thingsStore } from "@earendil-works/pi-roam/v1/testing";
+import { ATTACH_PATH, attachPath, CREATE_PATH, FOCUS_PATH, INPUT_PATH, PANE_PATH, STATE_PATH } from "../paths.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -19,23 +20,54 @@ let log: string;
 let out: string;
 let ownerToken: string;
 let otherToken: string;
-const saved = { bin: process.env.PI_HERDR_BIN, log: process.env.FAKE_LOG, out: process.env.FAKE_OUT };
+type PersonWho = { kind: "person"; person: PersonId; name: string };
+let ownerWho: PersonWho;
+let otherWho: PersonWho;
+let pidFile: string;
+const saved = {
+	bin: process.env.PI_HERDR_BIN,
+	log: process.env.FAKE_LOG,
+	out: process.env.FAKE_OUT,
+	pid: process.env.FAKE_OBSERVE_PID,
+};
 
 before(async () => {
 	dir = await mkdtemp(join(tmpdir(), "herdr-routes-"));
 	const bin = join(dir, "herdr");
 	log = join(dir, "calls.log");
 	out = join(dir, "pane.out");
+	pidFile = join(dir, "observe.pid");
 	await writeFile(
 		bin,
 		`#!/usr/bin/env node
-const { appendFileSync, existsSync, readFileSync } = require("node:fs");
+const { appendFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_LOG, JSON.stringify(args) + "\\n");
 if (args[0] === "api" && args[1] === "snapshot") {
 	process.stdout.write(JSON.stringify({ id: "cli:1", result: { snapshot: { version: "test", workspaces: [] } } }));
+} else if (args[0] === "workspace" && args[1] === "create" && args.includes("broken")) {
+	process.stdout.write(JSON.stringify({ id: "cli:1", error: { code: "bad_label", message: "label refused" } }));
+} else if (args[0] === "workspace" && args[1] === "create") {
+	process.stdout.write(JSON.stringify({ id: "cli:1", result: { workspace: { workspace_id: "w2" }, tab: { tab_id: "w2:t1" }, root_pane: { pane_id: "w2:p1" } } }));
+} else if (args[0] === "tab" && args[1] === "create") {
+	process.stdout.write(JSON.stringify({ id: "cli:1", result: { tab: { tab_id: "w1:t2" }, root_pane: { pane_id: "w1:p3" } } }));
+} else if (args[0] === "pane" && args[1] === "split") {
+	process.stdout.write(JSON.stringify({ id: "cli:1", result: { pane: { pane_id: "w1:p2" } } }));
 } else if (args[0] === "pane" && args[1] === "read") {
 	process.stdout.write(existsSync(process.env.FAKE_OUT) ? readFileSync(process.env.FAKE_OUT, "utf8") : "");
+} else if (args[0] === "terminal" && args[1] === "session" && args[2] === "observe") {
+	const pane = args[3];
+	if (process.env.FAKE_OBSERVE_PID) writeFileSync(process.env.FAKE_OBSERVE_PID, String(process.pid));
+	if (pane === "w9:p9") {
+		process.stderr.write("herdr: unknown command terminal session observe\\n");
+		process.exit(2);
+	}
+	if (pane !== "w1:p2") {
+		process.stdout.write('{"type":"terminal.frame", "seq":1, "encoding":"ansi", "width":240, "height":48, "full":true, "bytes":"aGVsbG8="}\\n');
+		process.stdout.write('{"type":"terminal.frame", "seq":2, "encoding":"ansi", "width":240, "height":48, "full":false, "bytes":"IHdvcmxk"}\\n');
+		process.stdout.write('{"type":"terminal.closed", "reason":"done"}\\n');
+	}
+	setInterval(() => {}, 1000);
 } else {
 	process.stdout.write(JSON.stringify({ id: "cli:1", result: {} }));
 }
@@ -45,9 +77,12 @@ if (args[0] === "api" && args[1] === "snapshot") {
 	process.env.PI_HERDR_BIN = bin;
 	process.env.FAKE_LOG = log;
 	process.env.FAKE_OUT = out;
+	process.env.FAKE_OBSERVE_PID = pidFile;
 	t = await testServer({ plugins: [ROOT] }, context);
-	ownerToken = t.token(await owner(t, context));
-	otherToken = t.token(await person(t, { name: "Other" }, context));
+	ownerWho = await owner(t, context);
+	otherWho = await person(t, { name: "Other" }, context);
+	ownerToken = t.token(ownerWho);
+	otherToken = t.token(otherWho);
 });
 
 after(async () => {
@@ -57,6 +92,7 @@ after(async () => {
 		["PI_HERDR_BIN", saved.bin],
 		["FAKE_LOG", saved.log],
 		["FAKE_OUT", saved.out],
+		["FAKE_OBSERVE_PID", saved.pid],
 	] as const) {
 		if (value === undefined) delete process.env[key];
 		else process.env[key] = value;
@@ -66,6 +102,7 @@ after(async () => {
 beforeEach(async () => {
 	await writeFile(log, "");
 	await writeFile(out, "");
+	await rm(pidFile, { force: true });
 });
 
 function call(path: string, init: RequestInit = {}, token?: string): Promise<Response> {
@@ -87,7 +124,9 @@ const routes = [
 	{ method: "GET", path: STATE_PATH },
 	{ method: "GET", path: `${PANE_PATH}?pane=w1:p1` },
 	{ method: "POST", path: INPUT_PATH, body: JSON.stringify({ pane: "w1:p1", text: "x" }) },
+	{ method: "POST", path: CREATE_PATH, body: JSON.stringify({ kind: "workspace" }) },
 	{ method: "POST", path: FOCUS_PATH, body: JSON.stringify({ workspace: "w1" }) },
+	{ method: "POST", path: ATTACH_PATH, body: JSON.stringify({ pane: "w1:p1", cols: 240, rows: 48 }) },
 ];
 
 it("admits only the owner on every route", async () => {
@@ -111,6 +150,65 @@ it("reads JSON-looking pane output verbatim", async () => {
 	assert.equal(response.status, 200);
 	assert.deepEqual(await response.json(), { ok: true, text: raw });
 	assert.deepEqual(await calls(), [["pane", "read", "w1:p1", "--source", "recent", "--lines", "20"]]);
+});
+
+it("reads raw ANSI output when format=ansi, leaving plain reads unchanged", async () => {
+	const raw = "\u001b[31mred\u001b[0m\r\n";
+	await writeFile(out, raw);
+	const response = await call(`${PANE_PATH}?pane=w1:p1&lines=20&format=ansi`, {}, ownerToken);
+	assert.equal(response.status, 200);
+	assert.deepEqual(await response.json(), { ok: true, text: raw });
+	assert.deepEqual(await calls(), [
+		["pane", "read", "w1:p1", "--source", "recent", "--lines", "20", "--format", "ansi"],
+	]);
+});
+
+it("creates workspaces, tabs and splits without focusing and answers the new pane", async () => {
+	const cases = [
+		{
+			body: { kind: "workspace", label: "New", cwd: "/tmp" },
+			pane: "w2:p1",
+			args: ["workspace", "create", "--cwd", "/tmp", "--label", "New", "--no-focus"],
+		},
+		{
+			body: { kind: "tab", workspace: "w1", label: "T", cwd: "/tmp" },
+			pane: "w1:p3",
+			args: ["tab", "create", "--workspace", "w1", "--cwd", "/tmp", "--label", "T", "--no-focus"],
+		},
+		{
+			body: { kind: "split", pane: "w1:p1", direction: "down", cwd: "/tmp" },
+			pane: "w1:p2",
+			args: ["pane", "split", "w1:p1", "--direction", "down", "--cwd", "/tmp", "--no-focus"],
+		},
+	];
+	for (const one of cases) {
+		await writeFile(log, "");
+		const response = await call(CREATE_PATH, { method: "POST", body: JSON.stringify(one.body) }, ownerToken);
+		assert.equal(response.status, 200);
+		assert.deepEqual(await response.json(), { ok: true, pane: one.pane });
+		assert.deepEqual(await calls(), [one.args]);
+	}
+	const failed = await call(
+		CREATE_PATH,
+		{ method: "POST", body: JSON.stringify({ kind: "workspace", label: "broken" }) },
+		ownerToken,
+	);
+	assert.equal(failed.status, 200);
+	assert.deepEqual(await failed.json(), { ok: false, error: "label refused" });
+});
+
+it("focuses a tab while keeping workspace and agent focus", async () => {
+	const tab = await call(FOCUS_PATH, { method: "POST", body: JSON.stringify({ tab: "w1:t1" }) }, ownerToken);
+	assert.equal(tab.status, 200);
+	assert.deepEqual(await tab.json(), { ok: true, focused: { tab: "w1:t1" } });
+	await writeFile(log, "");
+	const agent = await call(FOCUS_PATH, { method: "POST", body: JSON.stringify({ agent: "w1:p1" }) }, ownerToken);
+	assert.equal(agent.status, 200);
+	assert.deepEqual(await agent.json(), { ok: true, focused: { agent: "w1:p1" } });
+	await writeFile(log, "");
+	const workspace = await call(FOCUS_PATH, { method: "POST", body: JSON.stringify({ workspace: "w1" }) }, ownerToken);
+	assert.equal(workspace.status, 200);
+	assert.deepEqual(await workspace.json(), { ok: true, focused: { workspace: "w1" } });
 });
 
 it("uses pane run for a line with Enter, and sends other text before ordered keys", async () => {
@@ -147,9 +245,275 @@ it("rejects malformed input, invalid pane or key, and text over 65536 UTF-8 byte
 		{ path: INPUT_PATH, init: { method: "POST", body: JSON.stringify({ pane: "w1:p1" }) } },
 		{ path: `${PANE_PATH}?pane=bad`, init: {} },
 		{ path: FOCUS_PATH, init: { method: "POST", body: JSON.stringify({ workspace: "bad workspace" }) } },
+		{ path: FOCUS_PATH, init: { method: "POST", body: JSON.stringify({ tab: "w1" }) } },
+		{ path: CREATE_PATH, init: { method: "POST", body: "{" } },
+		{ path: CREATE_PATH, init: { method: "POST", body: JSON.stringify({ kind: "nope" }) } },
+		{ path: CREATE_PATH, init: { method: "POST", body: JSON.stringify({ kind: "workspace", label: 1 }) } },
+		{ path: CREATE_PATH, init: { method: "POST", body: JSON.stringify({ kind: "workspace", cwd: "" }) } },
+		{ path: CREATE_PATH, init: { method: "POST", body: JSON.stringify({ kind: "tab", workspace: "bad" }) } },
+		{ path: CREATE_PATH, init: { method: "POST", body: JSON.stringify({ kind: "tab" }) } },
+		{
+			path: CREATE_PATH,
+			init: { method: "POST", body: JSON.stringify({ kind: "split", pane: "w1:p1", direction: "left" }) },
+		},
+		{
+			path: CREATE_PATH,
+			init: { method: "POST", body: JSON.stringify({ kind: "split", pane: "bad", direction: "right" }) },
+		},
 	];
 	for (const one of bad) {
 		assert.equal((await call(one.path, one.init, ownerToken)).status, 400, `${one.path} ${one.init.body ?? ""}`);
 	}
 	assert.deepEqual(await calls(), []);
+});
+
+type Conn = {
+	socket: WebSocket;
+	messages: string[];
+	opened: Promise<boolean>;
+	closed: Promise<{ code: number; reason: string }>;
+};
+
+/** A browser-like WebSocket client for `url` (a path on this test server). */
+function connect(url: string): Conn {
+	const socket = new WebSocket(`ws://127.0.0.1:${t.port}${url}`);
+	const messages: string[] = [];
+	const opened = new Promise<boolean>((resolve) => {
+		socket.addEventListener("open", () => resolve(true));
+		socket.addEventListener("close", () => resolve(false));
+		socket.addEventListener("error", () => resolve(false));
+	});
+	const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+		socket.addEventListener("close", (event) => resolve({ code: event.code, reason: event.reason }));
+	});
+	socket.addEventListener("message", (event) => {
+		messages.push(typeof event.data === "string" ? event.data : String(event.data));
+	});
+	return { socket, messages, opened, closed };
+}
+
+async function within<T>(promise: Promise<T>, label: string, ms = 5000): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			promise,
+			new Promise<never>((_, reject) => {
+				timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), ms);
+			}),
+		]);
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
+	}
+}
+
+async function waitFor<T>(check: () => T | undefined | Promise<T | undefined>, label: string): Promise<T> {
+	const end = Date.now() + 5000;
+	for (;;) {
+		const value = await check();
+		if (value !== undefined) return value;
+		if (Date.now() > end) throw new Error(`timed out waiting for ${label}`);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+}
+
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== "ESRCH";
+	}
+}
+
+async function observerPid(): Promise<number> {
+	const text = await waitFor(async () => {
+		const read = await readFile(pidFile, "utf8").catch(() => "");
+		return read.trim() === "" ? undefined : read.trim();
+	}, "observer pid");
+	return Number(text);
+}
+
+/** A real sign-in of the sign-in plugin (so its URL tokens authenticate a socket upgrade as this person). */
+async function realSignIn(who: PersonWho, label: string): Promise<{ token: string; signIn: SignInId }> {
+	return t.host.root(async (ctx) => {
+		const signIns = await ctx.get(SignIns, {});
+		const issued = await signIns.issue(
+			{ person: who.person, name: who.name, provider: "test", subject: who.person, label, kind: "browser" },
+			ctx,
+		);
+		return { token: issued.token, signIn: issued.signIn };
+	}, context);
+}
+
+async function urlTokenFor(signIn: SignInId, path: string): Promise<string> {
+	const issued = await t.host.root(
+		async (ctx) => (await ctx.get(SignIns, {})).urlToken({ signIn, path }, ctx),
+		context,
+	);
+	return issued.url;
+}
+
+it("validates attach pane and positive dimensions before issuing a URL", async () => {
+	const bad = [
+		"{",
+		JSON.stringify({ pane: "bad", cols: 80, rows: 24 }),
+		JSON.stringify({ pane: "w1:p1", cols: 0, rows: 24 }),
+		JSON.stringify({ pane: "w1:p1", cols: -1, rows: 24 }),
+		JSON.stringify({ pane: "w1:p1", cols: 401, rows: 24 }),
+		JSON.stringify({ pane: "w1:p1", cols: 80.5, rows: 24 }),
+		JSON.stringify({ pane: "w1:p1", cols: "80", rows: 24 }),
+		JSON.stringify({ pane: "w1:p1", cols: 80, rows: 0 }),
+		JSON.stringify({ pane: "w1:p1", cols: 80, rows: 161 }),
+		JSON.stringify({ pane: "w1:p1", cols: 80 }),
+		JSON.stringify({ pane: "w1:p1", rows: 24 }),
+		JSON.stringify({ pane: "w1:p1", cols: 80, rows: "24" }),
+		JSON.stringify({ pane: "w1:p1", cols: true, rows: 24 }),
+	];
+	for (const body of bad) {
+		const response = await call(ATTACH_PATH, { method: "POST", body }, ownerToken);
+		assert.equal(response.status, 400, body);
+	}
+	assert.deepEqual(await calls(), []);
+});
+
+it("streams read-only live frames over a single-use URL scoped to the pane's exact path", async () => {
+	const signed = await realSignIn(ownerWho, "owner live frames");
+	const response = await call(
+		ATTACH_PATH,
+		{ method: "POST", body: JSON.stringify({ pane: "w1:p1", cols: 240, rows: 48 }) },
+		signed.token,
+	);
+	assert.equal(response.status, 200);
+	const body = (await response.json()) as { ok: boolean; url: string };
+	assert.equal(body.ok, true);
+	assert.ok(body.url.startsWith(`${attachPath("w1:p1")}?`), body.url);
+	const parsed = new URL(body.url, "http://127.0.0.1");
+	assert.equal(parsed.pathname, attachPath("w1:p1"));
+	assert.equal(parsed.searchParams.get("cols"), "240");
+	assert.equal(parsed.searchParams.get("rows"), "48");
+
+	// The same token on another pane's path is refused before the handler runs, and is not used up there.
+	const wrong = connect(body.url.replace(attachPath("w1:p1"), attachPath("w1:p2")));
+	assert.equal(await within(wrong.opened, "wrong path refused"), false);
+	await within(wrong.closed, "wrong path closed");
+	assert.deepEqual(await calls(), []);
+
+	const live = connect(body.url);
+	assert.equal(await within(live.opened, "socket opened"), true);
+	const closed = await within(live.closed, "socket closed");
+	assert.equal(closed.code, 1000);
+	assert.equal(closed.reason, "closed");
+	assert.deepEqual(live.messages, [
+		'{"type":"terminal.frame", "seq":1, "encoding":"ansi", "width":240, "height":48, "full":true, "bytes":"aGVsbG8="}',
+		'{"type":"terminal.frame", "seq":2, "encoding":"ansi", "width":240, "height":48, "full":false, "bytes":"IHdvcmxk"}',
+	]);
+	assert.deepEqual(await calls(), [["terminal", "session", "observe", "w1:p1", "--cols", "240", "--rows", "48"]]);
+
+	// A URL token lasts once: the same address a second time is refused.
+	const again = connect(body.url);
+	assert.equal(await within(again.opened, "reused url refused"), false);
+	await within(again.closed, "reused url closed");
+	assert.equal((await calls()).length, 1);
+});
+
+it("refuses a socket whose sign-in is not an owner, even with a valid URL token", async () => {
+	const signed = await realSignIn(otherWho, "other live frames");
+	const url = await urlTokenFor(signed.signIn, attachPath("w1:p1"));
+	const conn = connect(`${url}&cols=80&rows=24`);
+	const closed = await within(conn.closed, "non-owner closed");
+	assert.equal(closed.code, 4403);
+	assert.equal(closed.reason, "forbidden");
+	assert.deepEqual(await calls(), []);
+});
+
+it("validates the pane and dimensions again on the socket", async () => {
+	const signed = await realSignIn(ownerWho, "owner bad socket");
+	for (const query of [
+		"&cols=0&rows=24",
+		"&cols=401&rows=24",
+		"&cols=80&rows=161",
+		"&cols=80",
+		"&cols=80.5&rows=24",
+		"&cols=080&rows=24",
+	]) {
+		const url = await urlTokenFor(signed.signIn, attachPath("w1:p1"));
+		const conn = connect(`${url}${query}`);
+		const closed = await within(conn.closed, `bad size ${query}`);
+		assert.equal(closed.code, 1008, query);
+	}
+	const badPane = await urlTokenFor(signed.signIn, attachPath("bad"));
+	const conn = connect(`${badPane}&cols=80&rows=24`);
+	const closed = await within(conn.closed, "bad pane");
+	assert.equal(closed.code, 4404);
+	assert.deepEqual(await calls(), []);
+});
+
+it("closes the live socket and stops the observer when the owner flag is lost", async () => {
+	const second = await person(t, { name: "Second owner" }, context);
+	const store = await thingsStore(t.host, context);
+	await store.setOwner({ person: second.person, owner: true }, context);
+	const signed = await realSignIn(second, "second owner");
+	const response = await call(
+		ATTACH_PATH,
+		{ method: "POST", body: JSON.stringify({ pane: "w1:p2", cols: 80, rows: 24 }) },
+		signed.token,
+	);
+	assert.equal(response.status, 200);
+	const { url } = (await response.json()) as { url: string };
+	const live = connect(url);
+	assert.equal(await within(live.opened, "socket opened"), true);
+	const pid = await observerPid();
+	assert.equal(alive(pid), true);
+	await store.setOwner({ person: second.person, owner: false }, context);
+	const closed = await within(live.closed, "owner loss closed");
+	assert.equal(closed.code, 4403);
+	assert.equal(closed.reason, "forbidden");
+	await waitFor(() => (alive(pid) ? undefined : true), "observer child to exit");
+});
+
+it("stops the observer child when the client closes the socket", async () => {
+	const signed = await realSignIn(ownerWho, "owner cleanup");
+	const response = await call(
+		ATTACH_PATH,
+		{ method: "POST", body: JSON.stringify({ pane: "w1:p2", cols: 80, rows: 24 }) },
+		signed.token,
+	);
+	assert.equal(response.status, 200);
+	const { url } = (await response.json()) as { url: string };
+	const live = connect(url);
+	assert.equal(await within(live.opened, "socket opened"), true);
+	const pid = await observerPid();
+	assert.equal(alive(pid), true);
+	live.socket.close(1000);
+	await within(live.closed, "client closed");
+	await waitFor(() => (alive(pid) ? undefined : true), "observer child to exit");
+});
+
+it("closes quickly when the CLI does not support observe", async () => {
+	const signed = await realSignIn(ownerWho, "owner unsupported");
+	const response = await call(
+		ATTACH_PATH,
+		{ method: "POST", body: JSON.stringify({ pane: "w9:p9", cols: 80, rows: 24 }) },
+		signed.token,
+	);
+	assert.equal(response.status, 200);
+	const { url } = (await response.json()) as { url: string };
+	const live = connect(url);
+	const closed = await within(live.closed, "unsupported closed");
+	assert.equal(closed.code, 1011);
+	assert.deepEqual(live.messages, []);
+	assert.deepEqual(await calls(), [["terminal", "session", "observe", "w9:p9", "--cols", "80", "--rows", "24"]]);
+});
+
+it("disconnects an observer if the specific browser sign-in is revoked", async () => {
+	const login = await realSignIn(ownerWho, "revoked owner device");
+	const url = await urlTokenFor(login.signIn, attachPath("w1:p2"));
+	const live = connect(`${url}&cols=80&rows=24`);
+	const pid = await observerPid();
+	await t.host.root(async (ctx) => {
+		const auth = await ctx.get(SignIns, {});
+		await auth.revoke({ person: ownerWho.person, signIn: login.signIn }, ctx);
+	}, context);
+	assert.equal((await within(live.closed, "revocation")).code, 4403);
+	await waitFor(() => (alive(pid) ? undefined : true), "observer child to exit");
 });

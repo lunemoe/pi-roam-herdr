@@ -1,6 +1,26 @@
-import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+	ArrowDownwardIcon,
+	ArrowUpwardIcon,
+	CloseIcon,
+	CommandScope,
+	HistoryIcon,
+	KeyboardIcon,
+	RefreshIcon,
+	SubdirectoryArrowRightIcon,
+	TerminalIcon,
+	useMessages,
+} from "@earendil-works/pi-roam/v1/web";
+import { memo, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { parseAnsi } from "./ansi.ts";
+import { DirectInput } from "./direct-input.tsx";
+import type { HerdrPane } from "./herdr-cli.ts";
+import { IconButton } from "./icon-button.tsx";
 import { inputQueue } from "./input-queue.ts";
+import { messages } from "./messages.ts";
+import { locationOf, paneKey } from "./navigation.ts";
+import s from "./panel.module.css";
 import { INPUT_PATH, PANE_PATH } from "./paths.ts";
+import { useLive } from "./use-live.ts";
 import { postJson, usePoll } from "./use-poll.ts";
 
 /** The keys offered as buttons: Herdr's key names and what a person reads. */
@@ -20,80 +40,112 @@ const KEY_BUTTONS: readonly (readonly [string, string])[] = [
 	["right", "→"],
 ];
 
-/** A key event in the mirror as Herdr keys, or `undefined` when it is not one this view sends. */
-function keysOf(
-	event: KeyboardEvent<HTMLTextAreaElement>,
-): { readonly keys?: string[]; readonly text?: string } | undefined {
-	if (event.metaKey || event.nativeEvent.isComposing || event.keyCode === 229 || event.getModifierState("AltGraph"))
-		return undefined;
-	if (event.shiftKey && event.key === "Tab") return undefined;
-	if (
-		event.ctrlKey &&
-		(event.key.toLowerCase() === "v" ||
-			(event.key.toLowerCase() === "c" && event.currentTarget.selectionStart !== event.currentTarget.selectionEnd))
-	)
-		return undefined;
-	if (event.ctrlKey) {
-		const letter = event.key.toLowerCase();
-		if (/^[a-z]$/.test(letter)) return { keys: [`ctrl+${letter}`] };
-		return undefined;
-	}
-	if (event.altKey) {
-		const letter = event.key.toLowerCase();
-		if (/^[a-z]$/.test(letter)) return { keys: [`alt+${letter}`] };
-		return undefined;
-	}
-	switch (event.key) {
-		case "Enter":
-			return { keys: ["enter"] };
-		case "Backspace":
-			return { keys: ["backspace"] };
-		case "Tab":
-			return { keys: ["tab"] };
-		case "Escape":
-			return { keys: ["esc"] };
-		case "ArrowUp":
-			return { keys: ["up"] };
-		case "ArrowDown":
-			return { keys: ["down"] };
-		case "ArrowLeft":
-			return { keys: ["left"] };
-		case "ArrowRight":
-			return { keys: ["right"] };
-		default:
-			// One printable character: typed literally, so the shell's own line editing handles it.
-			if (Array.from(event.key).length === 1) return { text: event.key };
-			return undefined;
-	}
-}
-
-const button = {
-	fontSize: 12,
-	padding: "4px 8px",
-	cursor: "pointer",
-	color: "inherit",
-	background: "transparent",
-	border: "1px solid #8886",
-	borderRadius: 6,
+type Props = {
+	pane: HerdrPane;
+	visible: boolean;
+	disconnected: boolean;
+	size: number;
+	wrap: boolean;
+	find: boolean;
+	closeFind: () => void;
+	copy: RefObject<string>;
+	drafts: Map<string, string>;
+	enter: boolean;
+	setEnter: (value: boolean) => void;
 };
 
-/** Mounted with a key per pane. Input, drafts and pending responses stay bound to that terminal. */
-export function Terminal({ pane, title, disconnected }: { pane: string; title?: string; disconnected: boolean }) {
-	const { body, error, refresh } = usePoll(
-		`${PANE_PATH}?pane=${encodeURIComponent(pane)}&source=recent&lines=200`,
-		1200,
+/** Paint rows as text nodes. Updating the draft or controls leaves the output selection alone. */
+const Output = memo(function Output({
+	screen,
+	hit,
+	term,
+}: {
+	screen: ReturnType<typeof parseAnsi>;
+	hit?: number;
+	term: string;
+}) {
+	return (
+		<>
+			{screen.lines.map((line, i) => {
+				const match =
+					term &&
+					line
+						.map((span) => span.text)
+						.join("")
+						.toLowerCase()
+						.includes(term);
+				return (
+					// biome-ignore lint/suspicious/noArrayIndexKey: the address of a terminal row and its runs is its position
+					<span key={i} data-hit={hit === i ? "current" : match ? "match" : undefined}>
+						{line.map((span, j) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: styled text runs have no identity across snapshots
+							<span key={j} style={span.style}>
+								{span.text}
+							</span>
+						))}
+						{i < screen.lines.length - 1 ? "\n" : null}
+					</span>
+				);
+			})}
+		</>
 	);
-	const mirror = String(body?.text ?? "");
-	const screen = useRef<HTMLTextAreaElement>(null);
-	const follow = useRef(true);
-	const [draft, setDraft] = useState("");
-	const [sendEnter, setSendEnter] = useState(true);
+});
+
+export function Terminal({
+	pane,
+	visible,
+	disconnected,
+	size,
+	wrap,
+	find,
+	closeFind,
+	copy,
+	drafts,
+	enter,
+	setEnter,
+}: Props) {
+	const { t } = useMessages(messages);
+	const id = pane.pane_id;
+	const terminal = paneKey(pane);
+	const [history, setHistory] = useState(false);
+	const live = useLive(id, pane.scroll?.viewport_rows, visible && !disconnected);
+	const showLive = !!live && !history && !find;
+	const {
+		body,
+		error: pollError,
+		refresh,
+	} = usePoll(
+		`${PANE_PATH}?pane=${encodeURIComponent(id)}&source=recent&lines=500&format=ansi`,
+		1500,
+		visible && !showLive,
+	);
+	const error = showLive ? "" : pollError;
+	const latest = String(body?.text ?? "");
+	const [frozen, setFrozen] = useState<ReturnType<typeof parseAnsi>>();
+	const recent = useMemo(() => parseAnsi(latest), [latest]);
+	const screen = frozen ?? (showLive ? live : recent);
+	const scroll = useRef<HTMLPreElement>(null);
+	const direct = useRef<HTMLTextAreaElement>(null);
+	const composer = useRef<HTMLTextAreaElement>(null);
+	const search = useRef<HTMLInputElement>(null);
+	const [query, setQuery] = useState("");
+	const [match, setMatch] = useState(0);
+	const term = find ? query.toLowerCase() : "";
+	const hits = useMemo(
+		() => (term ? screen.plain.split("\n").flatMap((line, i) => (line.toLowerCase().includes(term) ? [i] : [])) : []),
+		[term, screen],
+	);
+	const index = match % Math.max(1, hits.length);
+	const hit = hits[index];
+	const [draft, setDraft] = useState(() => drafts.get(terminal) ?? "");
+	const [keys, setKeys] = useState(() => matchMedia("(pointer: coarse)").matches);
 	const [sending, setSending] = useState(false);
 	const [failure, setFailure] = useState("");
+	const [capturing, setCapturing] = useState(false);
 	const [queue] = useState(() =>
 		inputQueue(
 			async (input) => {
-				await postJson(INPUT_PATH, { pane, ...input });
+				await postJson(INPUT_PATH, { pane: id, ...input });
 				refresh.current();
 			},
 			(err) => {
@@ -103,134 +155,282 @@ export function Terminal({ pane, title, disconnected }: { pane: string; title?: 
 			},
 		),
 	);
-	useLayoutEffect(() => {
-		const el = screen.current;
-		if (el && follow.current && mirror) el.scrollTop = el.scrollHeight;
-	}, [mirror]);
-	const disabled = !!failure || !!error || !body || disconnected;
+	// A queued Enter must never outlive the pane it was typed in.
+	useLayoutEffect(() => () => queue.discard(), [queue]);
+	const disabled = !!failure || !!error || (!body && !live) || disconnected || !visible;
+	function jump() {
+		setHistory(false);
+		setFrozen(undefined);
+		if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+	}
+	function changeDraft(text: string) {
+		setDraft(text);
+		if (text) drafts.set(terminal, text);
+		else drafts.delete(terminal);
+	}
 	function submit() {
 		if (disabled || sending || !draft) return;
 		setSending(true);
-		queue.push(sendEnter ? { text: draft, keys: ["enter"] } : { text: draft }, () => {
-			setDraft("");
+		jump();
+		queue.push(enter ? { text: draft, keys: ["enter"] } : { text: draft }, () => {
+			if (drafts.get(terminal) === draft) changeDraft("");
 			setSending(false);
 		});
+		composer.current?.focus();
 	}
+	useLayoutEffect(() => {
+		copy.current = screen.plain;
+		return () => {
+			copy.current = "";
+		};
+	}, [screen, copy]);
+	useLayoutEffect(() => {
+		if (find) search.current?.focus();
+	}, [find]);
+	useLayoutEffect(() => {
+		const el = scroll.current;
+		if (!el) return;
+		if (hit !== undefined) {
+			el.querySelector("[data-hit=current]")?.scrollIntoView({ block: "center" });
+			return;
+		}
+		if (frozen === undefined && screen.lines.length) el.scrollTop = el.scrollHeight;
+	}, [screen, hit, frozen]);
+	useLayoutEffect(() => {
+		const el = scroll.current;
+		if (!el) return;
+		const resize = new ResizeObserver(() => {
+			if (frozen === undefined && !find) el.scrollTop = el.scrollHeight;
+		});
+		resize.observe(el);
+		return () => resize.disconnect();
+	}, [frozen, find]);
+	function step(by: number) {
+		if (hits.length) setMatch((index + by + hits.length) % hits.length);
+	}
+	function key(name: string) {
+		if (!disabled) {
+			jump();
+			queue.push({ keys: [name] });
+		}
+	}
+	const dir = locationOf(pane);
+	const status =
+		disconnected || error
+			? "stale"
+			: failure || frozen
+				? "paused"
+				: showLive
+					? "live"
+					: !body
+						? "connecting"
+						: history
+							? "history"
+							: "snapshot";
 	return (
-		<div style={{ display: "grid", gap: 8, minWidth: 0 }}>
-			<div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
-				<strong>{title || "Terminal"}</strong>
-				<code>{pane}</code>
-			</div>
-			{error && <span role="alert">{error}</span>}
-			<textarea
-				ref={screen}
-				readOnly
-				spellCheck={false}
-				wrap="off"
-				value={mirror || (body ? "(no output)" : "Connecting…")}
-				aria-label="Herdr terminal: click and type into the pane"
-				aria-disabled={disabled}
-				onScroll={({ currentTarget: el }) => {
-					follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-				}}
-				onKeyDown={(event) => {
-					if (disabled) return;
-					const input = keysOf(event);
-					if (!input) return;
-					event.preventDefault();
-					event.stopPropagation();
-					queue.push(input);
-				}}
-				onPaste={(event) => {
-					event.preventDefault();
-					const text = event.clipboardData.getData("text/plain");
-					if (!disabled && text) queue.push({ text });
-				}}
-				style={{
-					width: "100%",
-					minHeight: 160,
-					height: "35vh",
-					borderRadius: 8,
-					resize: "vertical",
-					boxSizing: "border-box",
-					padding: 10,
-					border: "1px solid #8886",
-					background: "#15191f",
-					color: "#e5e7eb",
-					font: "12px/1.45 ui-monospace,monospace",
-					outlineOffset: 2,
-				}}
-			/>
-			{failure && (
-				<div role="alert">
-					{failure} · Check the pane before continuing. Unsent keys were discarded.{" "}
+		<div className={s.terminal} data-direct={capturing}>
+			{find && (
+				<div className={s.find}>
+					<input
+						type="search"
+						ref={search}
+						value={query}
+						aria-label={t("search")}
+						placeholder={t("search")}
+						onChange={(e) => {
+							setQuery(e.target.value);
+							setMatch(0);
+						}}
+						onKeyDown={(event) => {
+							if (event.nativeEvent.isComposing) return;
+							if (event.key === "Enter") step(event.shiftKey ? -1 : 1);
+							if (event.key === "Escape") {
+								event.stopPropagation();
+								closeFind();
+							}
+						}}
+					/>
+					<span>
+						{hits.length ? index + 1 : 0}/{hits.length}
+					</span>
+					<IconButton label={t("previous")} disabled={!hits.length} onClick={() => step(-1)}>
+						<ArrowUpwardIcon />
+					</IconButton>
+					<IconButton label={t("next")} disabled={!hits.length} onClick={() => step(1)}>
+						<ArrowDownwardIcon />
+					</IconButton>
+					<IconButton label={t("close")} onClick={closeFind}>
+						<CloseIcon />
+					</IconButton>
+				</div>
+			)}
+			{(error || failure) && (
+				<div className={s.alert} role="alert">
+					<span>
+						{failure || error} {failure && t("delivery")}
+					</span>
 					<button
 						type="button"
-						style={button}
 						onClick={() => {
 							queue.resume();
 							setFailure("");
+							refresh.current();
 						}}
 					>
-						Resume input
+						{failure ? t("resume") : t("retry")}
 					</button>
 				</div>
 			)}
-			<div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-				<input
-					type="text"
-					aria-label="Line for Herdr pane"
-					placeholder="Type a line for the pane (IME welcome)…"
-					readOnly={sending}
-					value={draft}
-					onChange={(e) => setDraft(e.target.value)}
-					onKeyDown={(event) => {
-						if (event.key === "Enter" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-							event.preventDefault();
-							event.stopPropagation();
-							submit();
+			<div className={s.viewport}>
+				<pre
+					ref={scroll}
+					data-stream={showLive}
+					onWheel={(e) => {
+						if (showLive && e.deltaY < 0 && e.currentTarget.scrollTop === 0 && !frozen) {
+							setHistory(true);
 						}
 					}}
-					style={{
-						...button,
-						cursor: "text",
-						flex: "1 1 180px",
-						minWidth: 0,
-						fontFamily: "ui-monospace,monospace",
-						padding: 8,
+					title={t("direct")}
+					className={s.output}
+					data-output=""
+					data-wrap={wrap}
+					style={{ fontSize: size }}
+					onScroll={({ currentTarget: el }) => {
+						if (term || (!live && !body)) return;
+						const far = el.scrollHeight - el.clientHeight - el.scrollTop > 24;
+						setFrozen(far ? screen : undefined);
 					}}
-				/>
-				<button
-					type="button"
-					style={{ ...button, padding: "7px 12px", background: "#3b82f620" }}
-					disabled={disabled || sending || !draft}
-					onClick={submit}
+					onPointerDown={() => {
+						if (!disabled && !term && screen.plain) setFrozen(screen);
+					}}
+					onClick={() => {
+						if (disabled || !window.getSelection()?.isCollapsed) return;
+						jump();
+						direct.current?.focus({ preventScroll: true });
+					}}
+					onKeyDown={(e) => {
+						if (e.key === "Enter" && !disabled) direct.current?.focus();
+					}}
 				>
-					Send
-				</button>
-				<label style={{ fontSize: 12 }}>
-					<input type="checkbox" checked={sendEnter} onChange={(e) => setSendEnter(e.target.checked)} /> Enter
-					after text
-				</label>
-			</div>
-			<div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-				{KEY_BUTTONS.map(([key, label]) => (
-					<button
-						type="button"
-						key={key}
-						style={button}
+					{screen.plain || showLive ? (
+						<Output screen={screen} term={term} hit={hit} />
+					) : (
+						<span className={s.muted}>{body ? t("noOutput") : t("connecting")}</span>
+					)}
+				</pre>
+				<CommandScope keeps="control-keys">
+					<DirectInput
+						field={direct}
 						disabled={disabled}
-						onClick={() => queue.push({ keys: [key] })}
-					>
-						{label}
+						onFocusChange={setCapturing}
+						send={(input) => {
+							if (!disabled) {
+								jump();
+								queue.push(input);
+							}
+						}}
+						multiline={(text) => {
+							changeDraft(draft + text);
+							composer.current?.focus();
+						}}
+					/>
+				</CommandScope>
+				{(frozen !== undefined || history) && !term && (
+					<button type="button" className={s.latest} onClick={jump}>
+						<ArrowDownwardIcon />
+						{t("latest")}
 					</button>
-				))}
+				)}
 			</div>
-			<small style={{ opacity: 0.75 }}>
-				Click the terminal to type or paste directly. Shift+Tab leaves it. Use the line field for IME input. Anyone
-				using Herdr sees the same pane.
-			</small>
+			<div className={s.meta}>
+				<span className={s.signal} data-offline={disabled} title={t(status)} />
+				<span>{t(status)}</span>
+				<code>{id}</code>
+				<span className={s.cwd} title={dir}>
+					{dir}
+				</span>
+				{capturing && <span className={s.direct}>{t("direct")}</span>}
+				{live ? (
+					<IconButton
+						label={t("history")}
+						active={history}
+						onClick={() => {
+							if (history) jump();
+							else {
+								setFrozen(undefined);
+								setHistory(true);
+							}
+						}}
+					>
+						<HistoryIcon />
+					</IconButton>
+				) : (
+					<IconButton label={t("refreshOutput")} onClick={() => refresh.current()}>
+						<RefreshIcon />
+					</IconButton>
+				)}
+			</div>
+			{keys && (
+				<div className={s.keys}>
+					{KEY_BUTTONS.map(([name, label]) => (
+						<button
+							type="button"
+							disabled={disabled}
+							key={name}
+							aria-label={label}
+							onPointerDown={(e) => e.preventDefault()}
+							onClick={() => {
+								key(name);
+								if (capturing) direct.current?.focus({ preventScroll: true });
+							}}
+						>
+							{label}
+						</button>
+					))}
+				</div>
+			)}
+			<div className={s.compose}>
+				<IconButton label={t("keys")} active={keys} onClick={() => setKeys(!keys)}>
+					<KeyboardIcon />
+				</IconButton>
+				<div className={s.field}>
+					<TerminalIcon />
+					<textarea
+						ref={composer}
+						rows={Math.min(4, draft.split("\n").length)}
+						aria-label={t("composer")}
+						title={t("multiline")}
+						placeholder={t("composer")}
+						value={draft}
+						spellCheck={false}
+						autoCapitalize="off"
+						autoComplete="off"
+						readOnly={sending}
+						onChange={(e) => changeDraft(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+								e.preventDefault();
+								e.stopPropagation();
+								if (!draft && enter && !e.repeat) key("enter");
+								else submit();
+							}
+						}}
+					/>
+					<IconButton label={t("enterAfter")} active={enter} onClick={() => setEnter(!enter)}>
+						<SubdirectoryArrowRightIcon />
+					</IconButton>
+					<button
+						className={s.submit}
+						type="button"
+						disabled={sending || disabled || !draft}
+						onClick={submit}
+						aria-label={t(enter ? "send" : "insert")}
+						title={t(enter ? "send" : "insert")}
+					>
+						{sending ? "…" : enter ? <ArrowUpwardIcon /> : t("insert")}
+					</button>
+				</div>
+			</div>
 		</div>
 	);
 }

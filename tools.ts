@@ -27,9 +27,10 @@ import {
 	unsafe,
 } from "@earendil-works/pi-roam/v1";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
-import type { ConversationId } from "@earendil-works/pi-roam/v1/worker";
+import type { ConversationId, ToolOutcome } from "@earendil-works/pi-roam/v1/worker";
 import type { CodeModeTool, HarnessTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
+import { herdrDetails, usedHerdr } from "./call-line.ts";
 import { HerdrToolsKind } from "./contract.ts";
 import {
 	errorText,
@@ -62,9 +63,21 @@ const TOOL = (short: string) => agentTool(HerdrToolsKind.name, short);
 
 const ANSWER_SCHEMA = unsafe<JsonObject>();
 
-/** One tool's answer: the value scripts get, and its text for the model. */
-function answer(value: JsonObject, text: string) {
-	return { output: [{ type: "text" as const, text }], structuredOutput: value };
+/** One tool's answer: the value scripts get, its text for the model, and the card's details when it has them. */
+function answer(value: JsonObject, text: string, details?: JsonObject) {
+	return {
+		output: [{ type: "text" as const, text }],
+		structuredOutput: value,
+		...(details === undefined ? {} : { details }),
+	};
+}
+
+/**
+ * A call's subject, for a script's list of its calls: the shell it used, from its outcome (none for a call that
+ * failed or was stopped), so the card links to it after the script settled.
+ */
+function herdrSubject(_args: object, outcome: ToolOutcome | undefined): JsonObject {
+	return usedHerdr(outcome?.details) ?? {};
 }
 
 /** The error a tool's call throws, its message prefixed with the plugin's name once. */
@@ -157,6 +170,7 @@ export function herdrTools(session: string, locationOf: LocationOf): readonly Co
 function openTool(session: string, locationOf: LocationOf): HarnessTool {
 	return defineTool({
 		name: TOOL("open"),
+		subject: herdrSubject,
 		description:
 			"Open a new persistent shell: a Herdr workspace and pane of its own, tagged with this session's id and the " +
 			"shell's name. It keeps running across turns, page reloads, Pi Roam server restarts and plugin applies, and " +
@@ -199,7 +213,7 @@ function openTool(session: string, locationOf: LocationOf): HarnessTool {
 				const created = (await herdr(["workspace", "create", "--cwd", folder, "--label", label, "--no-focus"])) as {
 					workspace?: { workspace_id?: string };
 					tab?: { tab_id?: string };
-					root_pane?: { pane_id?: string };
+					root_pane?: { pane_id?: string; terminal_id?: string };
 				};
 				const paneId = created?.root_pane?.pane_id;
 				const workspace = created?.workspace?.workspace_id;
@@ -229,6 +243,7 @@ function openTool(session: string, locationOf: LocationOf): HarnessTool {
 				return answer(
 					value,
 					`Opened shell "${shell}" in Herdr pane ${paneId} (workspace ${workspace}) at ${folder}.`,
+					herdrDetails({ pane_id: paneId, terminal_id: created?.root_pane?.terminal_id }, shell),
 				);
 			}),
 	});
@@ -238,6 +253,7 @@ function openTool(session: string, locationOf: LocationOf): HarnessTool {
 function runTool(session: string): HarnessTool {
 	return defineTool({
 		name: TOOL("run"),
+		subject: herdrSubject,
 		description:
 			"Run a command line in one of this session's persistent shells (bash, zsh or sh syntax) and answer " +
 			"{ shell, exitCode, timedOut, interrupted, output, skipped }. The command runs in the shell itself, so cd, export and " +
@@ -277,7 +293,11 @@ function runTool(session: string): HarnessTool {
 				: result.interrupted
 					? "Interrupted without an exit code"
 					: `Exit code ${result.exitCode}`;
-			return answer({ shell, ...result }, `${head} in shell "${shell}".\n${result.output}`);
+			return answer(
+				{ shell, ...result },
+				`${head} in shell "${shell}".\n${result.output}`,
+				herdrDetails(pane, shell),
+			);
 		},
 	});
 }
@@ -286,6 +306,7 @@ function runTool(session: string): HarnessTool {
 function sendTool(session: string): HarnessTool {
 	return defineTool({
 		name: TOOL("send"),
+		subject: herdrSubject,
 		description:
 			"Type into a persistent shell: `text` is sent literally, `keys` are Herdr key names (enter, esc, tab, " +
 			"ctrl+c, up, down, ...). Then waits waitMs and answers { shell, screen } with the shell's recent screen text. " +
@@ -313,7 +334,7 @@ function sendTool(session: string): HarnessTool {
 			const screen = stripAnsi(
 				(await herdr(["pane", "read", pane.pane_id, "--source", "recent-unwrapped", "--lines", "60"])) as string,
 			);
-			return answer({ shell, screen }, screen);
+			return answer({ shell, screen }, screen, herdrDetails(pane, shell));
 		},
 	});
 }
@@ -322,6 +343,7 @@ function sendTool(session: string): HarnessTool {
 function readTool(session: string): HarnessTool {
 	return defineTool({
 		name: TOOL("read"),
+		subject: herdrSubject,
 		description:
 			"Read what a shell printed since this session's agents last read it (any of them: subagents share the " +
 			"cursor). Answers { shell, output, new } where new is false when nothing was printed. For a full-screen " +
@@ -361,7 +383,7 @@ function readTool(session: string): HarnessTool {
 					// A cursor that cannot be kept only means the next read answers more; never fail the read for it.
 				}
 				const value = { shell, output: delta, new: delta !== "" };
-				return answer(value, delta === "" ? "(no new output)" : delta);
+				return answer(value, delta === "" ? "(no new output)" : delta, herdrDetails(pane, shell));
 			}),
 	});
 }
@@ -370,6 +392,7 @@ function readTool(session: string): HarnessTool {
 function captureTool(session: string): HarnessTool {
 	return defineTool({
 		name: TOOL("capture"),
+		subject: herdrSubject,
 		description:
 			"Capture a shell's screen as plain text: { shell, source, text }. source is visible (the screen as it " +
 			"shows now) or recent (the last `lines` lines, scrollback included).",
@@ -391,7 +414,7 @@ function captureTool(session: string): HarnessTool {
 			const args = ["pane", "read", pane.pane_id, "--source", from];
 			if (from !== "visible") args.push("--lines", String(lines ?? 80));
 			const text = stripAnsi((await herdr(args)) as string);
-			return answer({ shell, source: from, text }, text);
+			return answer({ shell, source: from, text }, text, herdrDetails(pane, shell));
 		},
 	});
 }

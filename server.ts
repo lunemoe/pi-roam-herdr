@@ -10,18 +10,97 @@ import {
 import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
 import { callerKey, Http, type HttpResponse, OwnerAccess } from "@earendil-works/pi-roam/v1/server";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
+import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
+import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { errorText, herdr, herdrSnapshot } from "./herdr-cli.ts";
+import {
+	CLOSE_BAD_REQUEST,
+	CLOSE_FORBIDDEN,
+	CLOSE_GONE,
+	closeSocket,
+	observeFrames,
+	parseSize,
+	parseSizeParam,
+	SOCKET_OPEN,
+} from "./observer.ts";
 import { PANE_ID, sendPaneInput, validAgent, validInput, WORKSPACE_ID } from "./pane-input.ts";
-import { FOCUS_PATH, INPUT_PATH, PANE_PATH, STATE_PATH } from "./paths.ts";
+import { ATTACH_PATH, attachPath, CREATE_PATH, FOCUS_PATH, INPUT_PATH, PANE_PATH, STATE_PATH } from "./paths.ts";
 import { herdrPlugin } from "./plugin.ts";
 
 /** The Herdr tools' switches, a value per thing (`switchesValue`). */
 const HerdrSwitches = herdrPlugin.thingValue(HerdrToolsKind, "switches", switchesValue(HERDR_SWITCHES));
 
+const TAB_ID = /^w\d+:t\d+$/;
+const validText = (value: unknown, max: number): value is string =>
+	typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0");
+
+type Create =
+	| { kind: "workspace"; label?: string; cwd?: string }
+	| { kind: "tab"; workspace: string; label?: string; cwd?: string }
+	| { kind: "split"; pane: string; direction: "right" | "down"; cwd?: string };
+
+function validCreate(body: unknown): body is Create {
+	if (body === null || typeof body !== "object") return false;
+	const b = body as Record<string, unknown>;
+	if (b.kind !== "workspace" && b.kind !== "tab" && b.kind !== "split") return false;
+	if (b.label !== undefined && !validText(b.label, 256)) return false;
+	if (b.cwd !== undefined && !validText(b.cwd, 4096)) return false;
+	if (b.kind === "workspace") return true;
+	if (b.kind === "tab") return typeof b.workspace === "string" && WORKSPACE_ID.test(b.workspace);
+	return typeof b.pane === "string" && PANE_ID.test(b.pane) && (b.direction === "right" || b.direction === "down");
+}
+
+function createArgs(body: Create): string[] {
+	if (body.kind === "workspace") {
+		return [
+			"workspace",
+			"create",
+			...(body.cwd ? ["--cwd", body.cwd] : []),
+			...(body.label ? ["--label", body.label] : []),
+			"--no-focus",
+		];
+	}
+	if (body.kind === "tab") {
+		return [
+			"tab",
+			"create",
+			"--workspace",
+			body.workspace,
+			...(body.cwd ? ["--cwd", body.cwd] : []),
+			...(body.label ? ["--label", body.label] : []),
+			"--no-focus",
+		];
+	}
+	return [
+		"pane",
+		"split",
+		body.pane,
+		"--direction",
+		body.direction,
+		...(body.cwd ? ["--cwd", body.cwd] : []),
+		"--no-focus",
+	];
+}
+
+async function ownerAccess(ctx: Ctx<Principal>) {
+	if (ctx.principal?.kind !== "person") return undefined;
+	return ctx.get(OwnerAccess, { callerKey: callerKey(ctx.principal as PiRoamPrincipal) });
+}
+
 async function owner(ctx: Ctx<Principal>) {
-	if (ctx.principal?.kind !== "person") return false;
-	return (await ctx.get(OwnerAccess, { callerKey: callerKey(ctx.principal as PiRoamPrincipal) })).owner.value;
+	return (await ownerAccess(ctx))?.owner.value === true;
+}
+
+type Attach = { pane: string; cols: number; rows: number };
+
+/** The body of `POST attach`: `{ pane, cols, rows }` with a pane id and positive dimensions within the bounds. */
+function validAttach(body: unknown): Attach | undefined {
+	if (body === null || typeof body !== "object") return undefined;
+	const b = body as Record<string, unknown>;
+	if (typeof b.pane !== "string" || !PANE_ID.test(b.pane)) return undefined;
+	const size = parseSize(b.cols, b.rows);
+	return size === undefined ? undefined : { pane: b.pane, ...size };
 }
 
 function json(value: Record<string, unknown>): HttpResponse {
@@ -44,18 +123,20 @@ export default defineFacet((host) => {
 						}
 					},
 				},
-				/** A pane's screen text, read-only: `?pane=<pane id>&lines=<n>&source=visible|recent`. */
+				/** A pane's screen text, read-only: `?pane=<pane id>&lines=<n>&source=visible|recent&format=text|ansi`. */
 				[`GET ${PANE_PATH}`]: {
 					handler: async (request, ctx) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
 						const pane = request.query.get("pane") ?? "";
 						if (!PANE_ID.test(pane)) return { kind: "error", status: 400 };
 						const source = request.query.get("source") === "visible" ? "visible" : "recent";
+						const ansi = request.query.get("format") === "ansi";
 						const asked = Number(request.query.get("lines") ?? "120");
 						const lines = Number.isSafeInteger(asked) ? Math.min(1000, Math.max(10, asked)) : 120;
 						try {
 							const args = ["pane", "read", pane, "--source", source];
 							if (source !== "visible") args.push("--lines", String(lines));
+							if (ansi) args.push("--format", "ansi");
 							const text = await herdr(args, { timeoutMs: 10_000 });
 							return json({ ok: true, text: typeof text === "string" ? text : "" });
 						} catch (error) {
@@ -77,7 +158,61 @@ export default defineFacet((host) => {
 						}
 					},
 				},
-				/** Focus a workspace or an agent in Herdr: `{ workspace }` or `{ agent }`. */
+				/** Create a workspace, tab or split pane in Herdr without focusing it. */
+				[`POST ${CREATE_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						let body: unknown;
+						try {
+							body = await request.json();
+						} catch {
+							return { kind: "error", status: 400 };
+						}
+						if (!validCreate(body)) return { kind: "error", status: 400 };
+						try {
+							const result = (await herdr(createArgs(body), { timeoutMs: 10_000 })) as {
+								root_pane?: { pane_id?: unknown };
+								pane?: { pane_id?: unknown };
+							};
+							const pane = body.kind === "split" ? result?.pane?.pane_id : result?.root_pane?.pane_id;
+							if (typeof pane !== "string" || pane === "") {
+								return json({ ok: false, error: "Herdr created no pane" });
+							}
+							return json({ ok: true, pane });
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
+				/** An owner-only, single-use WebSocket URL for a pane's read-only live frames: `{ pane, cols, rows }`. */
+				[`POST ${ATTACH_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						let body: unknown;
+						try {
+							body = await request.json();
+						} catch {
+							return { kind: "error", status: 400 };
+						}
+						const attach = validAttach(body);
+						if (attach === undefined) return { kind: "error", status: 400 };
+						// A socket carries no bearer token: the URL token signs in once, for this socket path alone.
+						const principal = ctx.principal as PiRoamPrincipal | undefined;
+						const signIn = principal?.kind === "person" ? principal.signIn : undefined;
+						if (signIn === undefined) return { kind: "error", status: 403 };
+						try {
+							const signIns = await ctx.get(SignIns, {});
+							const issued = await signIns.urlToken({ signIn, path: attachPath(attach.pane) }, ctx);
+							return json({
+								ok: true,
+								url: `${issued.url}&cols=${attach.cols}&rows=${attach.rows}`,
+							});
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
+				/** Focus a workspace, agent or tab in Herdr: `{ workspace }`, `{ agent }` or `{ tab }`. */
 				[`POST ${FOCUS_PATH}`]: {
 					handler: async (request, ctx) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
@@ -88,7 +223,7 @@ export default defineFacet((host) => {
 							return { kind: "error", status: 400 };
 						}
 						if (body === null || typeof body !== "object") return { kind: "error", status: 400 };
-						const { workspace, agent } = body as { workspace?: unknown; agent?: unknown };
+						const { workspace, agent, tab } = body as { workspace?: unknown; agent?: unknown; tab?: unknown };
 						try {
 							if (typeof agent === "string" && validAgent(agent)) {
 								await herdr(["agent", "focus", agent], { timeoutMs: 10_000 });
@@ -98,11 +233,88 @@ export default defineFacet((host) => {
 								await herdr(["workspace", "focus", workspace], { timeoutMs: 10_000 });
 								return json({ ok: true, focused: { workspace } });
 							}
+							if (typeof tab === "string" && TAB_ID.test(tab)) {
+								await herdr(["tab", "focus", tab], { timeoutMs: 10_000 });
+								return json({ ok: true, focused: { tab } });
+							}
 							return { kind: "error", status: 400 };
 						} catch (error) {
 							return json({ ok: false, error: errorText(error) });
 						}
 					},
+				},
+			},
+			sockets: {
+				/** Live frames of `pane`, read-only: the URL token signed the upgrade in; the owner check runs again here. */
+				[`${ATTACH_PATH}/:pane`]: async (socket, request, ctx) => {
+					const access = await ownerAccess(ctx);
+					if (access === undefined || access.owner.value !== true) {
+						closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+						return;
+					}
+					const pane = request.params.pane ?? "";
+					if (!PANE_ID.test(pane)) {
+						closeSocket(socket, CLOSE_GONE, "gone");
+						return;
+					}
+					const size = parseSize(
+						parseSizeParam(request.query.get("cols")),
+						parseSizeParam(request.query.get("rows")),
+					);
+					if (size === undefined) {
+						closeSocket(socket, CLOSE_BAD_REQUEST, "bad size");
+						return;
+					}
+					// Follow the owner flag for the whole connection: losing it closes the socket and its observer.
+					const watch = await access.owner.watch(ctx).catch(() => undefined);
+					if (watch === undefined || watch.value !== true) {
+						await watch?.stop().catch(() => {});
+						closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+						return;
+					}
+					watch.start(async (call) => {
+						if (call.kind === "failed" || call.value !== true) closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+					});
+					void watch.closed.then((end) => {
+						if (end.kind !== "stopped" && end.kind !== "aborted")
+							closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+					});
+					socket.once("close", () => {
+						void watch.stop();
+					});
+					if (socket.readyState !== SOCKET_OPEN) {
+						void watch.stop();
+						return;
+					}
+					// Plugin sockets have their own lifecycle. End this stream when its browser sign-in is revoked.
+					const principal = ctx.principal as PiRoamPrincipal;
+					const signIn = principal.kind === "person" ? principal.signIn : undefined;
+					if (!signIn) {
+						closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+						return;
+					}
+					const mine = await ctx.get(MySignIns, {});
+					const list = await mine.list.watch(ctx).catch(() => undefined);
+					const revoked = () => closeSocket(socket, CLOSE_FORBIDDEN, "forbidden");
+					if (
+						!list ||
+						!list.value.rows.some((row) => row.signIn === signIn) ||
+						socket.readyState !== SOCKET_OPEN
+					) {
+						void list?.stop();
+						mine.release();
+						revoked();
+						return;
+					}
+					list.start(async (update) => {
+						if (update.kind === "failed" || !update.value.rows.some((row) => row.signIn === signIn)) revoked();
+					});
+					void list.closed.then(revoked);
+					socket.once("close", () => {
+						void list.stop();
+						mine.release();
+					});
+					observeFrames(socket, pane, size.cols, size.rows);
 				},
 			},
 		});

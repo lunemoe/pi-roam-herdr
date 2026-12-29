@@ -2,7 +2,7 @@
 // A stand-in for the Herdr CLI in the page test: answers the snapshot and pane reads from the state file the test
 // writes, and records every invocation as one JSON line in the log file. It never touches a real Herdr.
 
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const log = process.env.FAKE_HERDR_LOG;
@@ -16,6 +16,28 @@ if (args[0] === "api" && args[1] === "snapshot") {
 	process.stdout.write(
 		`${JSON.stringify({ id: "cli:test", result: { type: "snapshot", snapshot: state.snapshot } })}\n`,
 	);
+} else if (args[0] === "terminal" && args[2] === "observe" && args[3] === "w1:p3") {
+	const frame = (seq, full, text) =>
+		process.stdout.write(
+			`${JSON.stringify({
+				type: "terminal.frame",
+				encoding: "ansi",
+				seq,
+				full,
+				width: 80,
+				height: 24,
+				bytes: Buffer.from(text).toString("base64"),
+			})}\n`,
+		);
+	frame(1, true, "\x1b[2J\x1b[HBuild\r\nWaiting");
+	setTimeout(() => frame(2, false, "\x1b[2;1H\x1b[KFinished"), 120);
+	setInterval(() => {}, 1000);
+} else if (args[0] === "pane" && args[1] === "split") {
+	const pane = { ...state.snapshot.panes[1], pane_id: "w1:p4", terminal_id: "term_05", title: "New pane", tokens: {} };
+	state.snapshot.panes.push(pane);
+	state.screens[pane.pane_id] = "fresh shell";
+	writeFileSync(statePath, JSON.stringify(state));
+	process.stdout.write(JSON.stringify({ id: "test", result: { pane } }));
 } else if (args[0] === "pane" && args[1] === "read") {
 	const pane = args[2] ?? "";
 	process.stdout.write(String(state.screens?.[pane] ?? state.screen ?? "ready\n"));

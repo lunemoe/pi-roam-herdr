@@ -2,7 +2,9 @@
 
 `zero.herdr` adds an interactive Herdr panel to Pi Roam sessions and gives agents persistent, named shells. The panel and the Herdr client share the same running terminals. Herdr owns the processes, terminal sizes and workspace layout.
 
-在 Pi Roam 会话侧栏打开 **Herdr**，选择窗格后，点击终端区域即可直接输入。中文输入法和手机键盘可使用下方的单行输入框。取消勾选 **Enter after text** 可以只发送文字，检查后再按 **Enter**。网页操作需要 Pi 所有者权限。
+在 Pi Roam 的命令面板中搜索 **打开 Herdr**，也可以从 Agent 的 shell 工具卡片跳到对应终端。打开后优先显示当前会话的 shell。点终端直接输入，或在下方编辑，按 Shift+Enter 换行。点击输入框旁的 ↵ 可以切换发送时是否追加回车。手机上点顶部名称切换窗格。网页操作需要 Pi 所有者权限。
+
+![Herdr in Pi Roam with the session shell selected and an agent waiting for input](docs/desktop.png)
 
 ## Install
 
@@ -26,12 +28,20 @@ For a checkout already registered as a local plugin source, run `npm ci --ignore
 
 ## Work in a pane
 
-Select a pane in **Herdr**. **Focus in Herdr** changes the workspace in the Herdr client. Selecting a pane in the panel leaves the client focus alone.
+Use **Open Herdr** in the command palette or select **Herdr** in the session’s **+** menu. A shell tool’s transcript link opens that terminal directly. On first open, the panel prefers a shell belonging to the current Pi session, then Herdr’s focused pane. A closed selection leaves input disconnected until you choose a different pane.
 
-- Click the screen to type. Arrow keys, Esc, Tab, Enter and Ctrl combinations go to the pane. Shift+Tab leaves the screen. Selecting text allows Ctrl+C to copy it.
-- Compose a line below the screen for IME input. **Send** and Enter submit it. Clear **Enter after text** to send just the text. The draft stays in place if delivery fails.
-- The screen shows recent plain text and refreshes after input and while visible. The panel does not emulate terminal colors, mouse reporting or resizing. Use the Herdr client for those features.
-- If delivery fails, check the pane before resuming. The plugin drops unsent keystrokes, including queued Enter. Someone typing in another client can still change the command line.
+- **Switch panes.** Click the title to search by workspace, tab, pane ID, name, agent, or working directory. Use the arrow keys and Enter to pick a result. The orange count filters agents waiting for input. **This session** shows panes tagged by the session’s shell tools.
+- **Create and focus.** The **+** in Herdr creates a workspace, tab, or split. These are ordinary Herdr panes. Use the agent’s `open` tool for a named shell. Choosing or creating a pane here leaves Herdr’s focus alone. The **More actions** menu can explicitly focus a workspace, tab, or agent in Herdr.
+- **Type directly.** Click or tap the screen. Arrow keys, Esc, Tab, Enter and Ctrl combinations go to the pane. Shift+Tab leaves it. Select output to copy it. The keyboard button toggles extra keys.
+- **Compose and review.** The bottom field keeps a separate draft per terminal while the panel stays mounted. Shift+Enter adds a line. Enter or the send button submits. Toggle ↵ off to omit the extra Enter. A multiline paste on the screen opens in the draft for review. Embedded newlines are still sent as part of the text.
+- **Read output.** Scroll up to pause updates, then choose **Jump to latest**. **History** and **Find in output** read up to 500 recent lines. Use **More actions** to copy plain text, wrap lines, or change the font size.
+- **Recover.** If delivery fails, inspect the pane before resuming. The plugin drops unsent keystrokes, including a queued Enter. Other clients can still change the command line.
+
+The **Live** view uses `herdr terminal session observe` over an authenticated WebSocket. Each connection uses a single-use, pane-specific URL issued by Pi Roam. The browser applies full and incremental ANSI frames using xterm.js and renders text and styles. **Snapshot** indicates a fallback to polling `pane read`. The observer requests a 240-column view with up to 160 rows. This can clip wider screens. The plugin leaves PTY size and control with Herdr. Use the Herdr client for mouse reporting and graphics.
+
+<img src="docs/compact.png" width="320" alt="Compact terminal with extra keys"> <img src="docs/switcher.png" width="320" alt="Compact searchable pane switcher">
+
+Screenshots use simulated terminal data from the Chromium test harness.
 
 ## Agent tools
 

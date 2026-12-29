@@ -59,3 +59,21 @@ it("serializes one pane while allowing another pane to progress", async () => {
 	await Promise.all([a, b]);
 	assert.deepEqual(log, ["start", "independent", "end", "next"]);
 });
+
+it("drops queued keys when a pane unmounts, leaving only the in-flight request", async () => {
+	const request = Promise.withResolvers<void>();
+	const writes: Input[] = [];
+	const queue = inputQueue(
+		async (input) => {
+			writes.push(input);
+			await request.promise;
+		},
+		(err) => assert.fail(String(err)),
+	);
+	queue.push({ text: "echo" });
+	queue.push({ keys: ["enter"] });
+	queue.discard();
+	request.resolve();
+	await setImmediate();
+	assert.deepEqual(writes, [{ text: "echo" }]);
+});

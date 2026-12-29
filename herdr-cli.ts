@@ -164,6 +164,8 @@ export type HerdrPane = {
 	readonly workspace_id: string;
 	readonly tab_id: string;
 	readonly terminal_id?: string;
+	readonly label?: string;
+	readonly display_agent?: string;
 	readonly cwd?: string;
 	readonly foreground_cwd?: string;
 	readonly title?: string;
