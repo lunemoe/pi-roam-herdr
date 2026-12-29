@@ -8,7 +8,7 @@ import {
 	phase,
 	sameGrant,
 } from "./delivery-model.ts";
-import { createDelivery, listDeliveries, updateDelivery } from "./delivery-store.ts";
+import { createDelivery, listDeliveries, removeUnsentDelivery, updateDelivery } from "./delivery-store.ts";
 import { herdrSnapshot } from "./herdr-cli.ts";
 import { promptLinkApproved, readLinks } from "./link-store.ts";
 import { linkedPane } from "./navigation.ts";
@@ -66,24 +66,21 @@ export async function dispatchDelivery(
 		submission: "uncertain",
 		notes: [],
 	};
-	const { pane, pending } = await withAgentLock(
-		{ pane: paneId, terminal: link.terminal },
-		"prompt",
-		undefined,
-		async () => {
-			const snapshot = await herdrSnapshot();
-			const scoped = await scopedSnapshot(snapshot, link.session, link.conversation, "prompt", link.terminal);
-			const pane = process.env.PI_HERDR_SCOPE === "all" ? await active(snapshot, link) : linkedPane(scoped, link);
-			if (
-				!pane ||
-				pane.pane_id !== paneId ||
-				(process.env.PI_HERDR_SCOPE !== "all" && !scoped.links?.some((l) => sameGrant(l, link)))
-			)
-				throw unavailable();
-			if (!canDispatch(liveStatus(snapshot, pane)))
-				throw new Error("herdr: check the agent screen. Tracked prompts require idle or done");
-			await createDelivery(task);
-			// The ledger lock may have waited. Recheck the process and readiness just before native handoff.
+	const started = await withAgentLock({ pane: paneId, terminal: link.terminal }, "prompt", undefined, async () => {
+		const snapshot = await herdrSnapshot();
+		const scoped = await scopedSnapshot(snapshot, link.session, link.conversation, "prompt", link.terminal);
+		const pane = process.env.PI_HERDR_SCOPE === "all" ? await active(snapshot, link) : linkedPane(scoped, link);
+		if (
+			!pane ||
+			pane.pane_id !== paneId ||
+			(process.env.PI_HERDR_SCOPE !== "all" && !scoped.links?.some((l) => sameGrant(l, link)))
+		)
+			throw unavailable();
+		if (!canDispatch(liveStatus(snapshot, pane)))
+			throw new Error("herdr: check the agent screen. Tracked prompts require idle or done");
+		await createDelivery(task);
+		try {
+			// The ledger lock may have waited. Recheck process, readiness and takeover just before native handoff.
 			const final = await herdrSnapshot();
 			const target = await active(final, link);
 			if (target.pane_id !== paneId || !canDispatch(liveStatus(final, target))) throw unavailable();
@@ -95,14 +92,18 @@ export async function dispatchDelivery(
 				args.push("--timeout", String(wait.ms));
 			}
 			return { pane: target, pending: launchAgentPrompt(args, wait ? wait.ms + 10000 : 20000) };
-		},
-	);
+		} catch (error) {
+			// Refused before any native prompt started: keep the reason and never leave a false uncertain receipt.
+			await removeUnsentDelivery(link, task.taskId).catch(() => {});
+			throw error;
+		}
+	});
 	try {
-		const result = await pending;
+		const result = await started.pending;
 		await updateDelivery(link, task.taskId, (t) => {
 			t.submission = "sent";
 		});
-		return { pane, result, taskId: task.taskId };
+		return { pane: started.pane, result, taskId: task.taskId };
 	} catch {
 		throw new Error(
 			`herdr: submission or wait uncertain for ${task.taskId}. Check delivery and peek before any retry`,
@@ -126,8 +127,8 @@ function record(scope: DeliveryScope, input: Entry, by: DeliveryNote["by"]) {
 			throw new Error("herdr: task changed. Read it again before updating");
 		if (phase(task) === "verified") throw new Error("herdr: already verified");
 		if (kind === "verified" || kind === "rejected") {
-			if (by !== "owner" || phase(task) !== "evidence")
-				throw new Error("herdr: only an owner can review current delivery evidence");
+			if (by !== "owner") throw new Error("herdr: only an owner can verify or request changes");
+			if (phase(task) !== "evidence") throw new Error("herdr: review requires current delivery evidence");
 		}
 		if (task.notes.length >= (by === "pi" ? 14 : 16)) throw new Error("herdr: task note limit reached");
 		task.notes.push({ kind, by, text: required(input.note, 2048), at: Date.now() });

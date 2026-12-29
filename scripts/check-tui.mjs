@@ -182,8 +182,14 @@ try {
 		await assert.rejects(prompt(conv, owner), /no unique/);
 	}
 	await eventually(async () => ["idle", "done"].includes((await herdrSnapshot()).agents[0]?.agent_status));
+	const scope = { session, conversation: "1" };
 	await takeControl(p);
 	await assert.rejects(prompt(), /manual control/);
+	await assert.rejects(
+		invoke(PROMPT_TOOL, { target, text: "second-turn", taskId: "under-control", criteria: "none" }),
+		/manual control/,
+	);
+	assert.equal((await ownerDeliveries(scope)).tasks.length, 0);
 	assert.match(JSON.stringify(await invoke(PEEK_TOOL, { target })), /receipt-one/);
 	await releaseControl(p);
 	const taskId = "continue";
@@ -204,7 +210,6 @@ try {
 	const observed = await invoke(PEEK_TOOL, { target });
 	assert.match(observed.text, /receipt-two/);
 	await delivery({ kind: "evidence", note: "observed receipt-two", revision: 1, created });
-	const scope = { session, conversation: "1" };
 	await ownerDelivery({
 		...scope,
 		kind: "verified",

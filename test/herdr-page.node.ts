@@ -134,6 +134,22 @@ export async function addPane(pane: Record<string, unknown>) {
 	writeFileSync(file, JSON.stringify(data));
 }
 
+/** Changes one pane and the named agents in the fake snapshot before the next poll. */
+export async function patchHerdrSnapshot(patch: {
+	pane?: { id: string; changes: Record<string, unknown> };
+	agents?: Record<string, unknown>[];
+}): Promise<void> {
+	const file = process.env.FAKE_HERDR_STATE!;
+	const data = JSON.parse(readFileSync(file, "utf8"));
+	if (patch.pane) {
+		const pane = data.snapshot.panes.find((entry: { pane_id: string }) => entry.pane_id === patch.pane!.id);
+		if (!pane) throw new Error(`missing fake pane ${patch.pane.id}`);
+		Object.assign(pane, patch.pane.changes);
+	}
+	if (patch.agents) data.snapshot.agents = patch.agents;
+	writeFileSync(file, JSON.stringify(data));
+}
+
 export async function removePane(id: string) {
 	const file = process.env.FAKE_HERDR_STATE!;
 	const data = JSON.parse(readFileSync(file, "utf8"));

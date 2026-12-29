@@ -27,6 +27,10 @@
 	font-size: 11px;
 	color: var(--sub);
 }
+.stack small[data-hint="blocked"],
+.stack small[data-hint="control"] {
+	color: var(--amber);
+}
 .stack output,
 .stack [data-phase="rejected"] {
 	color: var(--danger);

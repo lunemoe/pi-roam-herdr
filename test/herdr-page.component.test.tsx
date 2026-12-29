@@ -27,6 +27,7 @@ import {
 	addPane,
 	herdrCalls,
 	ownerToken,
+	patchHerdrSnapshot,
 	recordFailure,
 	recordUncollected,
 	removePane,
@@ -651,6 +652,114 @@ it("links and unlinks an existing terminal without sending input or changing its
 		),
 		false,
 	);
+});
+
+it("assigns a tracked task, keeps criteria out of the prompt and verifies saved evidence", async () => {
+	const { page, session } = await preparedPage();
+	await patchHerdrSnapshot({
+		pane: { id: "w1:p1", changes: { agent: "codex", agent_status: "idle" } },
+		agents: [
+			{
+				pane_id: "w1:p1",
+				terminal_id: "term_01",
+				agent: "codex",
+				name: "reviewer",
+				agent_status: "idle",
+			},
+		],
+	});
+	page.render(<HerdrPaneHost session={session} />);
+	const button = async (name: string | RegExp) => page.screen.findByRole("button", { name }, WAIT);
+	await selectPane(page, "w1:p1");
+	await page.user.click(await button("More actions"));
+	await page.user.click(await button("Link to this conversation"));
+	await page.user.click(page.screen.getByRole("checkbox", { name: /allow prompts/ }));
+	await page.user.click(await button("Link terminal"));
+	await page.screen.findByRole("button", { name: /Unlink · reviewer/ }, WAIT);
+	await waitFor(() => assert.ok(document.body.textContent?.includes("Agent tasks")), WAIT);
+	await page.user.click(await button(/Agent tasks/));
+	const assign = (await button("Assign task")) as HTMLButtonElement;
+	await waitFor(() => assert.equal(assign.disabled, false), WAIT);
+	await page.user.click(assign);
+	await page.user.type(
+		(await page.screen.findByRole("textbox", { name: "Prompt to send" })) as HTMLTextAreaElement,
+		"run the test suite",
+	);
+	await page.user.type(
+		(await page.screen.findByRole("textbox", { name: "Acceptance criteria" })) as HTMLTextAreaElement,
+		"tests pass",
+	);
+	await page.user.click(await button("Send prompt"));
+	await waitFor(() => assert.ok(document.body.textContent?.includes("Task history · 1")), WAIT);
+	await waitFor(() => assert.ok(document.querySelector("summary [data-phase='sent']")), WAIT);
+	const calls = await herdrCalls();
+	assert.deepEqual(
+		calls.filter(([group, action]) => group === "agent" && action === "prompt"),
+		[["agent", "prompt", "w1:p1", "run the test suite"]],
+	);
+	assert.equal(
+		calls.some((args) => args.some((value) => value.includes("tests pass"))),
+		false,
+	);
+	const summary = Array.from(document.querySelectorAll("summary")).find((item) =>
+		item.textContent?.includes("run the test suite"),
+	);
+	assert.ok(summary, "task summary");
+	await page.user.click(summary);
+	await page.user.type(
+		(await page.screen.findByRole("textbox", { name: "Record a note" })) as HTMLTextAreaElement,
+		"I believe the suite passed",
+	);
+	await page.user.click(await button("Save note"));
+	await waitFor(() => assert.ok(document.querySelector("summary [data-phase='reported']")), WAIT);
+	fireEvent.change(page.screen.getByRole("combobox", { name: "Record a note" }), {
+		target: { value: "evidence" },
+	});
+	await page.user.type(
+		(await page.screen.findByRole("textbox", { name: "Record a note" })) as HTMLTextAreaElement,
+		"ran npm test: all passed",
+	);
+	await page.user.click(await button("Save note"));
+	await waitFor(() => assert.ok(document.querySelector("summary [data-phase='evidence']")), WAIT);
+	const review = (await page.screen.findByRole("textbox", {
+		name: /Review the artifact/,
+	})) as HTMLTextAreaElement;
+	await page.user.type(review, "checked the passing test output");
+	await page.user.click(await button("Accept"));
+	await waitFor(() => assert.ok(document.querySelector("summary [data-phase='verified']")), WAIT);
+	assert.equal(page.screen.queryByRole("button", { name: "Accept" }), null);
+});
+
+it("shows an agent waiting for input as unavailable for tracked prompts", async () => {
+	const { page, session } = await preparedPage();
+	await patchHerdrSnapshot({
+		pane: { id: "w1:p1", changes: { agent: "codex", agent_status: "blocked" } },
+		agents: [
+			{
+				pane_id: "w1:p1",
+				terminal_id: "term_01",
+				agent: "codex",
+				name: "reviewer",
+				agent_status: "blocked",
+			},
+		],
+	});
+	page.render(<HerdrPaneHost session={session} />);
+	const button = async (name: string | RegExp) => page.screen.findByRole("button", { name }, WAIT);
+	await selectPane(page, "w1:p1");
+	await page.user.click(await button("More actions"));
+	await page.user.click(await button("Link to this conversation"));
+	await page.user.click(page.screen.getByRole("checkbox", { name: /allow prompts/ }));
+	await page.user.click(await button("Link terminal"));
+	await page.screen.findByRole("button", { name: /Unlink · reviewer/ }, WAIT);
+	await page.user.click(await button(/Agent tasks/));
+	await waitFor(() => {
+		const section = document.querySelector('section[aria-label="Agent tasks"]');
+		assert.ok(section?.textContent?.includes("Waiting for input"));
+		assert.ok(section?.textContent?.includes("Agent is waiting for input"));
+	}, WAIT);
+	const assign = page.screen.getByRole("button", { name: "Assign task" }) as HTMLButtonElement;
+	assert.equal(assign.disabled, true);
 });
 
 it("reviews a recheck with its original ID, command and directory without leaking logs or sending it", async () => {

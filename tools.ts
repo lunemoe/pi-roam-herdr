@@ -760,6 +760,8 @@ function promptTool(session: string): HarnessTool {
 			const pane = uniqueAgent(initial, target);
 			const waiting = wait === true || until !== undefined;
 			const ms = (timeout ?? 60) * 1000;
+			if ((taskId === undefined) !== (criteria === undefined))
+				fail("tracked tasks require both taskId and criteria");
 			if (taskId !== undefined || criteria !== undefined) {
 				const grant = initial.links?.find((link) => link.terminal === pane.terminal_id);
 				if (!grant && process.env.PI_HERDR_SCOPE !== "all")

@@ -10,33 +10,55 @@ import { postJson, usePoll } from "./use-poll.ts";
 
 type Props = DeliveryScope & { snapshot: HerdrSnapshot; open: (pane: HerdrPane) => void };
 type Write = (payload: Record<string, unknown>) => Promise<boolean>;
+type Status = "loading" | "idle" | "done" | "working" | "blocked" | "unknown" | "control" | "gone";
+type ErrorKey = "controlHint" | "duplicate" | "sendBlocked" | "changed" | "alreadyVerified" | "goneHint" | "failure";
 const time = (at: number) =>
 	new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-function state(snapshot: HerdrSnapshot, pane?: HerdrPane) {
+function state(snapshot: HerdrSnapshot, pane?: HerdrPane): Status {
 	if (!pane) return "gone";
 	if (pane.controlUntil === null || (pane.controlUntil ?? 0) > Date.now()) return "control";
 	const status = liveStatus(snapshot, pane);
 	return status === "idle" || status === "done" || status === "working" || status === "blocked" ? status : "unknown";
+}
+const statusLabel = (status: Status) => (status === "blocked" ? "waitingInput" : status);
+function statusHint(status: Status) {
+	if (status === "working") return "workingHint";
+	if (status === "blocked") return "waitingHint";
+	if (status === "control") return "controlHint";
+	if (status === "gone") return "goneHint";
+	if (status === "unknown") return "unknownHint";
+}
+function failureOf(message: string): ErrorKey {
+	if (/manual control|human_control/i.test(message)) return "controlHint";
+	if (/already recorded/i.test(message)) return "duplicate";
+	if (/requires idle or done|already blocked/i.test(message)) return "sendBlocked";
+	if (/task changed/i.test(message)) return "changed";
+	if (/already verified/i.test(message)) return "alreadyVerified";
+	if (/unavailable|permission|no unique|stale|foreground|not open/i.test(message)) return "goneHint";
+	return "failure";
 }
 function Assign({
 	link,
 	pane,
 	snapshot,
 	busy,
+	checking,
 	write,
 }: {
 	link: TerminalLink;
 	pane?: HerdrPane;
 	snapshot: HerdrSnapshot;
 	busy: boolean;
+	checking: boolean;
 	write: Write;
 }) {
 	const { t } = useMessages(deliveryMessages);
 	const [taskId, start] = useState<string>();
 	const [text, setText] = useState("");
 	const [criteria, setCriteria] = useState("");
-	const status = state(snapshot, pane);
-	const disabled = busy || !canDispatch(status);
+	const status: Status = checking ? "loading" : state(snapshot, pane);
+	const hint = statusHint(status);
+	const disabled = busy || checking || !canDispatch(status);
 	function clear() {
 		start(undefined);
 		setText("");
@@ -48,8 +70,9 @@ function Assign({
 				<b>
 					{link.name} · {link.agent}
 				</b>
-				<span data-phase={status}>{t(status)}</span>
+				<span data-phase={status}>{t(statusLabel(status))}</span>
 			</div>
+			{hint && <small data-hint={status}>{t(hint)}</small>}
 			{taskId ? (
 				<>
 					<small>
@@ -169,7 +192,7 @@ function History({
 				<b>{task.link.name}</b> · <span data-phase={phase(task)}>{t(phase(task))}</span>
 				<div>{task.text}</div>
 				<small>
-					{time(task.created)} · {task.taskId} · <span data-phase={status}>{t(status)}</span>
+					{time(task.created)} · {task.taskId} · <span data-phase={status}>{t(statusLabel(status))}</span>
 				</small>
 			</summary>
 			<div className={s.card}>
@@ -203,7 +226,7 @@ function Ledger(props: Props) {
 	const { session, conversation, snapshot } = props;
 	const { t } = useMessages(deliveryMessages);
 	const [busy, set] = useState(false);
-	const [failed, fail] = useState(false);
+	const [reason, fail] = useState<ErrorKey>();
 	const { body, error, refresh } = usePoll(
 		`${DELIVERY_PATH}?${new URLSearchParams({ session, conversation })}`,
 		5000,
@@ -211,12 +234,12 @@ function Ledger(props: Props) {
 	);
 	const write: Write = async (payload) => {
 		set(true);
-		fail(false);
+		fail(undefined);
 		try {
 			await postJson(DELIVERY_PATH, { session, conversation, ...payload }, AbortSignal.timeout(40000));
 			return true;
-		} catch {
-			fail(true);
+		} catch (err) {
+			fail(failureOf(err instanceof Error ? err.message : String(err)));
 			return false;
 		} finally {
 			set(false);
@@ -227,15 +250,16 @@ function Ledger(props: Props) {
 		(l) => l.session === session && l.conversation === conversation && l.prompt,
 	);
 	const live = (body?.live ?? []) as TerminalLink[];
+	const checking = !body && !error;
 	const paneFor = (link: TerminalLink) =>
-		!error && live.some((l) => sameGrant(l, link)) && links.some((l) => sameGrant(l, link))
+		!error && !checking && live.some((l) => sameGrant(l, link)) && links.some((l) => sameGrant(l, link))
 			? linkedPane(snapshot, link)
 			: undefined;
 	const tasks = (body?.tasks ?? []) as Delivery[];
 	return (
 		<div className={s.stack}>
-			{(failed || error) && <output role="alert">{t("failure")}</output>}
-			{!body && !error && <small>{t("loading")}</small>}
+			{(reason || error) && <output role="alert">{t(reason ?? "failure")}</output>}
+			{checking && <small>{t("loading")}</small>}
 			{!links.length && <small>{t("grant")}</small>}
 			{links.map((link) => (
 				<Assign
@@ -244,13 +268,17 @@ function Ledger(props: Props) {
 					snapshot={snapshot}
 					pane={paneFor(link)}
 					busy={busy}
+					checking={checking}
 					write={write}
 				/>
 			))}
 			{body && (
-				<strong>
-					{t("history")} · {tasks.length}
-				</strong>
+				<>
+					<strong>
+						{t("history")} · {tasks.length}
+					</strong>
+					<small>{t("phaseHint")}</small>
+				</>
 			)}
 			{tasks.map((task) => (
 				<History

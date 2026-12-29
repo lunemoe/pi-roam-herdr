@@ -13,6 +13,7 @@ const state = statePath !== undefined && statePath !== "" ? JSON.parse(readFileS
 const ok = () => process.stdout.write(`${JSON.stringify({ id: "cli:test", result: { type: "ok" } })}\n`);
 
 if (args[0] === "api" && args[1] === "snapshot") {
+	// A named agent row may be added by the test; the snapshot is otherwise returned verbatim.
 	process.stdout.write(
 		`${JSON.stringify({ id: "cli:test", result: { type: "snapshot", snapshot: state.snapshot } })}\n`,
 	);
@@ -61,11 +62,19 @@ if (args[0] === "api" && args[1] === "snapshot") {
 	state.screens[pane.pane_id] = "fresh shell";
 	writeFileSync(statePath, JSON.stringify(state));
 	process.stdout.write(JSON.stringify({ id: "test", result: { pane } }));
+} else if (args[0] === "pane" && args[1] === "process-info") {
+	const pid = state.processInfo?.pid ?? 301;
+	const processes = state.processInfo?.empty ? [] : [{ pid, name: "codex" }];
+	process.stdout.write(
+		JSON.stringify({ id: "cli:test", result: { process_info: { shell_pid: 100, foreground_processes: processes } } }),
+	);
 } else if (args[0] === "pane" && args[1] === "read") {
 	const pane = args[2] ?? "";
 	process.stdout.write(String(state.screens?.[pane] ?? state.screen ?? "ready\n"));
 } else if (args[0] === "pane" && (args[1] === "send-text" || args[1] === "send-keys" || args[1] === "run")) {
 	ok();
+} else if (args[0] === "agent" && args[1] === "prompt") {
+	process.stdout.write(JSON.stringify({ id: "cli:test", result: args.includes("--wait") ? { state: "idle" } : {} }));
 } else if ((args[0] === "workspace" || args[0] === "agent") && args[1] === "focus") {
 	ok();
 } else {

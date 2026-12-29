@@ -43,6 +43,16 @@ export function createDelivery(task: Delivery) {
 			throw new Error("herdr: task ID already recorded. Check delivery before sending anything else");
 	});
 }
+/** Drop a task whose native submission never started. Never removes a sent or annotated task. */
+export function removeUnsentDelivery(scope: DeliveryScope, taskId: string) {
+	return ledger(scope, (db, key) => {
+		const row = db.prepare("SELECT value FROM tasks WHERE scope=? AND id=?").get(key, taskId);
+		if (!row) return;
+		const task = JSON.parse(String(row.value)) as Delivery;
+		if (task.submission !== "uncertain" || task.notes.length !== 0) return;
+		db.prepare("DELETE FROM tasks WHERE scope=? AND id=?").run(key, taskId);
+	});
+}
 export function updateDelivery(scope: DeliveryScope, taskId: string, change: (task: Delivery) => void) {
 	return ledger(scope, (db, key) => {
 		const row = db.prepare("SELECT value FROM tasks WHERE scope=? AND id=?").get(key, taskId);
