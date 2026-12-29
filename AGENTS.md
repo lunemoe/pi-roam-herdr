@@ -14,7 +14,7 @@ npm run test:page
 ```
 
 - `npm run format` applies Biome changes. Review the diff. Add regression tests for changed behavior.
-- The test runner stages a separate plugin root. Shell tests use Bash and util-linux `script` on Linux. Page tests use an isolated Pi server, simulated Herdr and Chromium. Set `CHROMIUM_BIN` if needed.
+- The test runner stages a separate plugin root. Shell tests use Bash and util-linux `script` on Linux. Page tests use an isolated Pi server, simulated Herdr and Chromium; they cover an offline Herdr, delayed recovery, bounded retry backoff and 401/403 failures. Set `CHROMIUM_BIN` if needed.
 - For changes to links or input, run `npm run test:tui -- codex` and `npm run test:tui -- claude` on Linux. Tested with Herdr 0.9.5, Codex 0.180.0 and Claude Code 2.1.352. Real clients use a temporary home and a loopback model fixture. Verify conversation continuity and authorization separately from hosted model quality. `npm run test:tui-events` checks a live named TUI subscription, resubscription with pane filters, loss and recovery with Herdr 0.9.5, without using an existing session.
 - For Core changes, run `node scripts/check-core.mjs` with `herdr-core` 0.1.23 on PATH. It starts and stops its own temporary Core and checks event delivery and reconnection.
 
