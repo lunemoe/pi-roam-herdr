@@ -20,7 +20,7 @@ pi-roam plugin install "$PWD"
 pi-roam apply
 ```
 
-After updating a checkout, run `npm ci --ignore-scripts && pi-roam apply`. When published to npm, install with `pi-roam plugin install npm:zero-herdr`.
+After updating a checkout, run `npm ci --ignore-scripts && pi-roam apply`. When published to npm, install with `pi-roam plugin install npm:pi-roam-herdr`.
 
 | Optional environment variable | Effect |
 | --- | --- |
