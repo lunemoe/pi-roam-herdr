@@ -56,7 +56,12 @@ async function localSocket(env: NodeJS.ProcessEnv) {
 type Listener = (signal: "live" | "refresh" | "poll") => void;
 
 /** One local subscription per server facet, only while an authenticated page is listening. */
-export function tuiEvents(env: NodeJS.ProcessEnv = process.env) {
+export function tuiEvents(
+	env: NodeJS.ProcessEnv = process.env,
+	timeouts: { readonly ackMs?: number; readonly retryMs?: number } = {},
+) {
+	const ackMs = timeouts.ackMs ?? 3000;
+	const retryMs = timeouts.retryMs ?? 1000;
 	const listeners = new Set<Listener>();
 	let panes: string[] = [];
 	let live = false;
@@ -64,7 +69,7 @@ export function tuiEvents(env: NodeJS.ProcessEnv = process.env) {
 	let attempt: AbortController | undefined;
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let pending: ReturnType<typeof setTimeout> | undefined;
-	let backoff = 1000;
+	let backoff = retryMs;
 
 	function notify(signal: Parameters<Listener>[0]) {
 		for (const listen of listeners) listen(signal);
@@ -88,7 +93,7 @@ export function tuiEvents(env: NodeJS.ProcessEnv = process.env) {
 		const started = Date.now();
 		function failed() {
 			if (signal.aborted) return;
-			if (live && Date.now() - started > 15_000) backoff = 1000;
+			if (live && Date.now() - started > 15_000) backoff = retryMs;
 			disconnect();
 			retry = setTimeout(connect, backoff);
 			retry.unref();
@@ -99,7 +104,7 @@ export function tuiEvents(env: NodeJS.ProcessEnv = process.env) {
 			if (signal.aborted) return;
 			if (!path) return failed();
 			const socket = createConnection({ path });
-			const timeout = setTimeout(failed, 3000);
+			const timeout = setTimeout(failed, ackMs);
 			signal.addEventListener(
 				"abort",
 				() => {
@@ -170,7 +175,7 @@ export function tuiEvents(env: NodeJS.ProcessEnv = process.env) {
 				listeners.delete(listen);
 				if (!listeners.size) {
 					disconnect();
-					backoff = 1000;
+					backoff = retryMs;
 				}
 			};
 		},

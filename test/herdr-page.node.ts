@@ -2,6 +2,8 @@
 // fake binary, and reads what the plugin asked Herdr to do.
 
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -186,4 +188,101 @@ export async function recordUncollected() {
 	writeFileSync(join(root, runId, "started"), "123\n");
 	writeFileSync(join(root, runId, "status"), "0\n");
 	return runId;
+}
+
+type EventServer = {
+	folder: string;
+	server: Server;
+	sockets: Set<Socket>;
+	requests: { id?: string; method?: string }[];
+};
+let eventServer: EventServer | undefined;
+let activeRun: { root: string; id: string } | undefined;
+
+/** Points the fake CLI at a private local socket and acknowledges event subscriptions, recording their count. */
+export async function startEventSocket(): Promise<void> {
+	const folder = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "zero-herdr-events-"));
+	const path = join(folder, "herdr.sock");
+	const sockets = new Set<Socket>();
+	const requests: { id?: string; method?: string }[] = [];
+	const server = createServer((socket) => {
+		sockets.add(socket);
+		socket.on("error", () => {});
+		socket.on("close", () => sockets.delete(socket));
+		let tail = "";
+		socket.setEncoding("utf8").on("data", (chunk: string) => {
+			const lines = (tail + chunk).split("\n");
+			tail = lines.pop() ?? "";
+			for (const line of lines) {
+				if (!line) continue;
+				const request = JSON.parse(line) as { id?: string; method?: string };
+				requests.push(request);
+				socket.write(`${JSON.stringify({ id: request.id, result: { type: "subscription_started" } })}\n`);
+			}
+		});
+	});
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(path, () => {
+			server.off("error", reject);
+			resolve();
+		});
+	});
+	await chmod(path, 0o600);
+	process.env.FAKE_HERDR_SOCKET = path;
+	eventServer = { folder, server, sockets, requests };
+}
+
+export async function eventSubscriptions(): Promise<number> {
+	return eventServer?.requests.filter((request) => request.method === "events.subscribe").length ?? 0;
+}
+
+export async function sendHerdrEvent(event: string, data: Record<string, unknown> = {}): Promise<void> {
+	const socket = [...(eventServer?.sockets ?? [])].at(-1);
+	if (!socket) throw new Error("No local Herdr event socket is connected");
+	socket.write(`${JSON.stringify({ event, data })}\n`);
+}
+
+export async function stopEventSocket(): Promise<void> {
+	const current = eventServer;
+	eventServer = undefined;
+	delete process.env.FAKE_HERDR_SOCKET;
+	if (!current) return;
+	for (const socket of current.sockets) socket.destroy();
+	await new Promise<void>((resolve) => current.server.close(() => resolve()));
+	await rm(current.folder, { recursive: true, force: true });
+}
+
+export async function setPaneTokens(paneId: string, tokens: Record<string, string>): Promise<void> {
+	const file = process.env.FAKE_HERDR_STATE!;
+	const data = JSON.parse(readFileSync(file, "utf8"));
+	const pane = data.snapshot.panes.find((item: { pane_id: string }) => item.pane_id === paneId);
+	if (!pane) throw new Error(`missing fake pane ${paneId}`);
+	pane.tokens = tokens;
+	writeFileSync(file, JSON.stringify(data));
+}
+
+/** Creates a pending local shell run in the plugin's own private state folder, as the runner publishes it. */
+export async function startLocalRun(paneId: string, runId: string, command: string): Promise<void> {
+	if (!/^run-[a-zA-Z0-9]+$/.test(runId)) throw new Error("invalid run id");
+	const data = JSON.parse(readFileSync(process.env.FAKE_HERDR_STATE!, "utf8"));
+	const pane = data.snapshot.panes.find((item: { pane_id: string }) => item.pane_id === paneId);
+	const { ensureShellDirectory } = await import("../runner.ts");
+	const root = await ensureShellDirectory(pane);
+	const dir = join(root, runId);
+	await mkdir(dir, { mode: 0o700 });
+	await writeFile(join(dir, "command"), `${command}\n`, { mode: 0o600 });
+	await writeFile(join(root, "pending"), runId, { mode: 0o600 });
+	activeRun = { root, id: runId };
+}
+
+export async function finishLocalRun(runId: string, exitCode = 0): Promise<void> {
+	if (!activeRun || activeRun.id !== runId) throw new Error("no active local run");
+	await writeFile(join(activeRun.root, runId, "status"), `${exitCode}\n`, { mode: 0o600 });
+}
+
+export async function clearLocalRun(): Promise<void> {
+	const run = activeRun;
+	activeRun = undefined;
+	if (run) await rm(run.root, { recursive: true, force: true });
 }

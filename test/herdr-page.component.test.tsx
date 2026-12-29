@@ -19,19 +19,28 @@ import {
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { useState } from "react";
 import { HerdrPane } from "../contract.web.ts";
-import { INPUT_PATH } from "../paths.ts";
+import { INPUT_PATH, STATE_PATH } from "../paths.ts";
 import { useHerdrFiles } from "../pi-files.tsx";
 import { HerdrAppearance, HerdrPins } from "../settings.ts";
 import { AppearancePicker } from "../settings-view.tsx";
 import {
 	addPane,
+addPane,
+	clearLocalRun,
+	eventSubscriptions,
+	finishLocalRun,
 	herdrCalls,
 	ownerToken,
 	patchHerdrSnapshot,
 	recordFailure,
 	recordUncollected,
 	removePane,
+	sendHerdrEvent,
+	setPaneTokens,
 	setupHerdr,
+	startEventSocket,
+	startLocalRun,
+	stopEventSocket,
 } from "./herdr-page.node.ts";
 
 type Posted = {
@@ -816,4 +825,42 @@ it("filters session jobs and gives up one result only after owner confirmation",
 		),
 		false,
 	);
+});
+
+it("refreshes from local TUI events, slows idle polling and still updates local shell tasks", async () => {
+	const { page, session } = await preparedPage();
+	await startEventSocket();
+	let states = 0;
+	const originalFetch = window.fetch.bind(window);
+	window.fetch = async (input, init) => {
+		const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+		const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+		if (method === "GET" && new URL(url, location.href).pathname === STATE_PATH) states++;
+		return originalFetch(input, init);
+	};
+	try {
+		page.render(<HerdrPaneHost session={session} />);
+		await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes("npm test")), WAIT);
+		await waitFor(async () => assert.equal(await eventSubscriptions(), 1), WAIT);
+		await waitFor(() => assert.ok(states >= 2), WAIT);
+		await setPaneTokens("w1:p2", { pi_roam_shell: "event-shell", pi_roam_session: session });
+		await sendHerdrEvent("pane_updated", { title: "secret" });
+		await waitFor(
+			() => assert.match(page.screen.getByRole("button", { name: "Switch pane" }).textContent ?? "", /event-shell/),
+			{ timeout: 2000 },
+		);
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		const idle = states;
+		await new Promise((resolve) => setTimeout(resolve, 3600));
+		assert.equal(states, idle, "an idle live page does not keep polling every 3 seconds");
+		await startLocalRun("w1:p2", "run-active1", "sleep 30");
+		await sendHerdrEvent("pane_updated");
+		await waitFor(() => assert.match(document.body.textContent ?? "", /sleep 30/), { timeout: 3000 });
+		await finishLocalRun("run-active1", 0);
+		await waitFor(() => assert.ok(document.body.textContent?.includes("Awaiting collection")), { timeout: 6000 });
+	} finally {
+		window.fetch = originalFetch;
+		await clearLocalRun();
+		await stopEventSocket();
+	}
 });

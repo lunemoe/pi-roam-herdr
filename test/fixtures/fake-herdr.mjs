@@ -12,7 +12,20 @@ const statePath = process.env.FAKE_HERDR_STATE;
 const state = statePath !== undefined && statePath !== "" ? JSON.parse(readFileSync(statePath, "utf8")) : {};
 const ok = () => process.stdout.write(`${JSON.stringify({ id: "cli:test", result: { type: "ok" } })}\n`);
 
-if (args[0] === "api" && args[1] === "snapshot") {
+if (args[0] === "status" && args[1] === "--json") {
+	const socket = process.env.FAKE_HERDR_SOCKET;
+	const server = socket
+		? {
+				running: true,
+				compatible: process.env.FAKE_HERDR_COMPATIBLE !== "0",
+				protocol: Number(process.env.FAKE_HERDR_PROTOCOL ?? 22),
+				socket,
+				session: process.env.FAKE_HERDR_SERVER_SESSION || null,
+			}
+		: { running: false };
+	process.stdout.write(`${JSON.stringify({ server })}
+`);
+} else if (args[0] === "api" && args[1] === "snapshot") {
 	// A named agent row may be added by the test; the snapshot is otherwise returned verbatim.
 	process.stdout.write(
 		`${JSON.stringify({ id: "cli:test", result: { type: "snapshot", snapshot: state.snapshot } })}\n`,

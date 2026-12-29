@@ -7,6 +7,9 @@ import type { HerdrSnapshot } from "./types.ts";
 import { AccessDenied, readJson } from "./use-poll.ts";
 
 type Snapshot = { body?: { snapshot: HerdrSnapshot; local: boolean; core?: unknown }; error: string };
+const POLL_MS = 3000;
+const EVENT_POLL_MS = 10_000;
+const BACKGROUND_MS = 15_000;
 const EMPTY: Snapshot = { error: "" };
 let current = EMPTY;
 // Diagnostics subscribe separately, so successful polls with unchanged data do not redraw the panel.
@@ -26,17 +29,40 @@ export function useSnapshotHealth() {
 let timer: ReturnType<typeof setTimeout> | undefined;
 let active: AbortController | undefined;
 let again = false;
-let wait = 3000;
+let backoff = POLL_MS;
+let failing = false;
+// Local runs and Core have their own observers, so TUI events cannot replace periodic snapshot reads for them.
+let localWork = false;
 const listeners = new Set<() => void>();
 let background = 0;
 function publish(state: Snapshot) {
 	current = state;
 	for (const notify of listeners) notify();
 }
+function hasLocalWork(body: NonNullable<Snapshot["body"]>) {
+	if (body.core !== undefined) return true;
+	if (!body.local) return false;
+	return (body.snapshot.panes ?? []).some((pane) => {
+		const state = pane.lastRun?.state;
+		return state === "pending" || state === "running";
+	});
+}
+function pollDelay() {
+	if (failing) return backoff;
+	if (document.hidden) return BACKGROUND_MS;
+	return health.events && !localWork ? EVENT_POLL_MS : POLL_MS;
+}
+/** A live event stream only needs a slow fallback poll unless something local still needs prompt updates. */
+function reschedule() {
+	if (active || !listeners.size || (document.hidden && !background)) return;
+	clearTimeout(timer);
+	timer = setTimeout(load, pollDelay());
+}
 const events = tuiRefresh(load, (live) => {
 	if (!!health.events === live) return;
 	health = { ...health, events: live };
 	for (const update of inspectors) update();
+	reschedule();
 });
 function pause() {
 	events.stop();
@@ -68,8 +94,10 @@ async function load() {
 		};
 		const body = { snapshot: (data.snapshot ?? {}) as HerdrSnapshot, local: data.local === true, core: data.core };
 		const error = typeof data.tuiError === "string" ? data.tuiError : "";
+		failing = false;
+		backoff = POLL_MS;
+		localWork = hasLocalWork(body);
 		if (current.error !== error || JSON.stringify(current.body) !== JSON.stringify(body)) publish({ body, error });
-		wait = 3000;
 	} catch (error) {
 		if (request.signal.aborted) return;
 		events.stop();
@@ -77,14 +105,14 @@ async function load() {
 		// A transport outage keeps the last view read-only. Loss of owner access clears it immediately.
 		if (current.error !== message || error instanceof AccessDenied)
 			publish({ body: error instanceof AccessDenied ? undefined : current.body, error: message });
-		wait = Math.min(15000, wait * 2);
-		health = { ...health, failures: health.failures + 1, retry: wait };
+		failing = true;
+		backoff = Math.min(15000, backoff * 2);
+		health = { ...health, failures: health.failures + 1, retry: backoff };
 	} finally {
 		if (active === request) {
 			active = undefined;
 			for (const update of inspectors) update();
-			if (listeners.size && (!document.hidden || background))
-				timer = setTimeout(load, again ? 0 : document.hidden ? 15000 : wait);
+			if (listeners.size && (!document.hidden || background)) timer = setTimeout(load, again ? 0 : pollDelay());
 			again = false;
 		}
 	}
@@ -118,7 +146,9 @@ function subscribe(listener: () => void) {
 			window.removeEventListener("online", visible);
 			current = EMPTY;
 			health = { failures: 0 };
-			wait = 3000;
+			failing = false;
+			backoff = POLL_MS;
+			localWork = false;
 		}
 	};
 }
