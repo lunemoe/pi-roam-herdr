@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.7.0]
+
 ### Added
 
 - Start a shell in the current project folder, open an existing shell by name, and jump between session jobs or watch one in a read-only monitor.
@@ -18,6 +20,7 @@
 
 ### Changed
 
+- Align the plugin ID and display name with the npm package `pi-roam-herdr`. Keep existing tool identifiers and personal preference keys.
 - Refresh expanded history periodically only while a job is active. Shared status polling caches bounded metadata and skips reading active output.
 - Pause live observers on hidden pages and back off on failure. Keep the previous view read-only during transient snapshot errors.
 - Use **Quote in session** for terminal output and command history. Both actions preview the text before adding it to the selected conversation draft.

@@ -13,10 +13,10 @@ import { herdrTools } from "./tools.ts";
 export default defineFacet((host, self) => {
 	switchesTools(self, HerdrToolsKind, {
 		description:
-			"Herdr: persistent shells kept in Herdr panes (open, run, send, read, capture, list, close), and seeing and " +
+			"pi-roam-herdr: persistent shells kept in Herdr panes (open, run, send, read, capture, list, close), and seeing and " +
 			"driving the Herdr session's workspaces, panes and agents (tree, peek, prompt, wait, focus).",
 		names: HERDR_SWITCHES,
-		seed: "Herdr tools",
+		seed: "pi-roam-herdr tools",
 	});
 	// The tools read registries (the session, the open harness): a facet's setup only contributes, so they come from a
 	// host-lifetime object of its own.

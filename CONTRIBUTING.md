@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for improving Herdr. Bug reports and focused pull requests are welcome.
+Thanks for improving pi-roam-herdr. Bug reports and focused pull requests are welcome.
 
 ## Development
 

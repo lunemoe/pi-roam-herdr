@@ -2,8 +2,8 @@
 // Pure declarations and helpers; no React or server imports. Only terminal ids and display names are stored.
 
 import { obj, str, unsafe } from "@earendil-works/pi-roam/v1";
+import { storedHerdr } from "./compat.ts";
 import { locationOf } from "./navigation.ts";
-import { herdrPlugin } from "./plugin.ts";
 import type { HerdrPane } from "./types.ts";
 
 /** One saved pane: Herdr's stable terminal id and the display name it was saved with. */
@@ -28,7 +28,7 @@ const LayoutsSchema = unsafe<ProjectLayoutsValue>({
 });
 
 /** The person's saved project layouts. Pi stores them, so they follow the account across tabs and devices. */
-export const ProjectLayouts = herdrPlugin.preference<ProjectLayoutsValue>("project-layouts", {
+export const ProjectLayouts = storedHerdr.preference<ProjectLayoutsValue>("project-layouts", {
 	version: 1,
 	schema: LayoutsSchema,
 	default: {},

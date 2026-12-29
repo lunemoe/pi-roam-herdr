@@ -2,7 +2,7 @@
 // imports it.
 
 import { toolSwitches } from "@earendil-works/pi-roam/v1/harness";
-import { herdrPlugin } from "./plugin.ts";
+import { storedHerdr } from "./compat.ts";
 
 /**
  * The Herdr tools' switches, in the order Settings shows them: each the last part of its tool's name. The first seven
@@ -25,4 +25,4 @@ export const HERDR_SWITCHES = [
 ] as const;
 
 /** The Herdr tools (`zero.herdr.tools`): one switch per tool, seeded in Pi with every tool on. */
-export const HerdrToolsKind = herdrPlugin.thing("tools", toolSwitches(HERDR_SWITCHES, "Herdr tools"));
+export const HerdrToolsKind = storedHerdr.thing("tools", toolSwitches(HERDR_SWITCHES, "pi-roam-herdr tools"));

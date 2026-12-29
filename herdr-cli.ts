@@ -152,7 +152,7 @@ export async function herdrSnapshot(timeoutMs = 15_000): Promise<HerdrSnapshot> 
 export const TOKEN_SESSION = "pi_roam_session";
 export const TOKEN_SHELL = "pi_roam_shell";
 /** The `--source` this plugin reports metadata under. */
-export const METADATA_SOURCE = "zero.herdr";
+export const METADATA_SOURCE = "pi-roam-herdr";
 
 /** The panes of `snapshot` this plugin opened for Pi Roam session `session`: its persistent shells. */
 export function shellsOf(snapshot: HerdrSnapshot, session: string): HerdrPane[] {

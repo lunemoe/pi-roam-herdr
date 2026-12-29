@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a problem with Herdr
+about: Report a problem with pi-roam-herdr
 title: ""
 labels: bug
 assignees: ""
@@ -17,7 +17,7 @@ assignees: ""
 
 **Environment**
 
-- Herdr plugin version:
+- pi-roam-herdr version:
 - Pi Roam version:
 - Herdr version:
 - OS / browser:

@@ -1,9 +1,12 @@
 {
 	"name": "pi-roam-herdr",
-	"version": "0.6.0",
+	"version": "0.7.0",
 	"description": "See and drive Herdr workspaces, panes and agents from Pi Roam, and keep persistent shells in Herdr panes.",
 	"keywords": [
-		"pi-roam-plugin"
+		"pi-roam-plugin",
+		"pi-roam",
+		"herdr",
+		"terminal"
 	],
 	"license": "MIT",
 	"type": "module",
@@ -29,10 +32,16 @@
 		"*.tsx",
 		"*.css",
 		"plugin.json",
+		"tsconfig.json",
 		"README.md",
 		"CHANGELOG.md",
-		"LICENSE"
+		"LICENSE",
+		"SECURITY.md"
 	],
+	"publishConfig": {
+		"access": "public",
+		"registry": "https://registry.npmjs.org/"
+	},
 	"scripts": {
 		"format": "biome check --write .",
 		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",

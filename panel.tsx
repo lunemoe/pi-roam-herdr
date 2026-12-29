@@ -342,7 +342,7 @@ function Panel({ session, conversation, route }: Props) {
 			ref={root}
 			data-herdr=""
 			data-theme={theme}
-			aria-label="Herdr"
+			aria-label="pi-roam-herdr"
 			onKeyDown={(e) => {
 				if (e.key === "Escape" && menu) {
 					e.stopPropagation();
@@ -377,14 +377,14 @@ function Panel({ session, conversation, route }: Props) {
 						className={s.title}
 						aria-label={t("switchPane")}
 						aria-expanded={menu === "switch"}
-						title={selected ? `${locationOf(selected)} · ${selected.pane_id}` : "Herdr"}
+						title={selected ? `${locationOf(selected)} · ${selected.pane_id}` : "pi-roam-herdr"}
 						onClick={switcher}
 					>
 						<span className={s.mark}>{selected?.agent ? <SmartToyIcon /> : <HerdrMark />}</span>
 						<span className={s.identity}>
 							<strong>
 								{pinned && <KeepIcon />}
-								<span>{label ?? "Herdr"}</span>
+								<span>{label ?? "pi-roam-herdr"}</span>
 								<KeyboardArrowDownIcon />
 							</strong>
 							{selected && (

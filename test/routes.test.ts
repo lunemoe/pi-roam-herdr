@@ -705,7 +705,7 @@ it("creates a named Pi session shell with both ownership tokens and validates th
 			"report-metadata",
 			"w2:p1",
 			"--source",
-			"zero.herdr",
+			"pi-roam-herdr",
 			"--title",
 			"pi-roam shell build",
 			"--token",

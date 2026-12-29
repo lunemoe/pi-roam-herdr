@@ -4,4 +4,4 @@
 import { plugin } from "@earendil-works/pi-roam/v1";
 
 // The maker of the plugin's names.
-export const herdrPlugin = plugin("zero.herdr");
+export const herdrPlugin = plugin("pi-roam-herdr");

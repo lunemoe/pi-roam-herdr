@@ -49,6 +49,6 @@ it("prioritizes pins, then recent panes, skipping duplicates, missing and active
 it("fences output with literal backticks and keeps a title on one line", () => {
 	assert.equal(
 		quoteText("build\nnow", "w1:p1", "```\ntest"),
-		"\nHerdr · build now (w1:p1)\n````text\n```\ntest\n````\n",
+		"\npi-roam-herdr · build now (w1:p1)\n````text\n```\ntest\n````\n",
 	);
 });

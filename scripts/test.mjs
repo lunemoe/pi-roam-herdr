@@ -5,7 +5,7 @@ import { cp, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-const stage = await mkdtemp(join(tmpdir(), "zero-herdr-"));
+const stage = await mkdtemp(join(tmpdir(), "pi-roam-herdr-"));
 try {
 	const root = join(stage, "pi-roam-herdr");
 	await cp(process.cwd(), root, {

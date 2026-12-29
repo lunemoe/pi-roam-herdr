@@ -34,7 +34,7 @@ export function AppearancePicker({ label, description }: PreferenceControlProps)
 				onPick={(theme) => void save({ ...view, theme: theme as Appearance })}
 			/>
 			<PickRow
-				data={{ "data-preference-choice": "zero.herdr.size" }}
+				data={{ "data-preference-choice": "pi-roam-herdr.size" }}
 				label={t("settingsSize")}
 				description={t("settingsSizeHint")}
 				value={String(view.size)}

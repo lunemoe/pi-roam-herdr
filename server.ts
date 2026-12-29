@@ -16,6 +16,7 @@ import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
+import { storedHerdr } from "./compat.ts";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { controlUntil, releaseControl, takeControl } from "./control.ts";
 import { errorText, herdr, herdrSnapshot } from "./herdr-cli.ts";
@@ -53,7 +54,7 @@ import { HerdrActivity, HerdrAppearance, HerdrPins } from "./settings.ts";
 import { isShellName } from "./shell.ts";
 
 /** The Herdr tools' switches, a value per thing (`switchesValue`). */
-const HerdrSwitches = herdrPlugin.thingValue(HerdrToolsKind, "switches", switchesValue(HERDR_SWITCHES));
+const HerdrSwitches = storedHerdr.thingValue(HerdrToolsKind, "switches", switchesValue(HERDR_SWITCHES));
 
 const validText = (value: unknown, max: number): value is string =>
 	typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0");

@@ -40,7 +40,7 @@ function HerdrPaneHost() {
 	const parts = useRegistry(SessionParts);
 	const [draft, add] = useState("");
 	const [opener, opened] = useState("");
-	const composer = useRegistry(ComposerParts)?.get("zero.herdr.composer")?.value;
+	const composer = useRegistry(ComposerParts)?.get("pi-roam-herdr.composer")?.value;
 	const Footer = composer?.slot === "footer" ? composer.component : undefined;
 	const entry = parts?.find((part) => part.slot === "side" && part.part === HerdrPane.part);
 	if (entry === undefined || entry.slot !== "side") return null;
@@ -312,7 +312,7 @@ describe("the Herdr pane", () => {
 		const { page, posts } = await herdrPage();
 		const button = (name: string) => page.screen.getByRole("button", { name });
 		assert.equal(document.querySelector("[data-herdr-host]")?.getAttribute("data-placement"), "beside");
-		button("Open Herdr").click();
+		button("Open pi-roam-herdr").click();
 		await waitFor(() =>
 			assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), HerdrPane.part),
 		);
@@ -508,7 +508,7 @@ it("shows waiting agents on the Pi composer button without opening the panel", a
 		const button = document.querySelector<HTMLElement>('[data-herdr-attention="1"]');
 		assert.ok(button, "blocked agent appears on the composer button");
 		assert.match(button.getAttribute("title") ?? "", /Needs input 1/);
-		assert.equal(button.getAttribute("aria-label"), "Open Herdr");
+		assert.equal(button.getAttribute("aria-label"), "Open pi-roam-herdr");
 	}, WAIT);
 	const opener = document.querySelector<HTMLElement>('[data-herdr-attention="1"]')!;
 	opener.click();
