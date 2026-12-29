@@ -30,14 +30,26 @@ The defaults use the local Herdr context. Set overrides in the environment of bo
 | `PI_HERDR_SESSION` | Select a named local Herdr session. |
 | `PI_HERDR_MACHINE` | Select a saved Herdr SSH machine. This overrides the session. Provide an absolute remote directory to `open` and use `send` and `capture` for remote interaction. |
 | `PI_HERDR_HISTORY` | Set to `0` to stop archiving completed commands and hide existing records. Pending jobs keep their live previews. |
+| `PI_HERDR_SCOPE` | Leave unset for session shells and conversation links. `all` restores broad agent access across the configured Herdr target. The owner panel always shows that target. |
+| `PI_HERDR_CORE_BIN` | Optional path to the `hc` executable for experimental, read-only observation. Leave unset to disable it. |
+
+### Link an existing terminal
+
+As the owner, select a terminal in the panel, choose **More actions → Link to this conversation**, check the terminal identifier and confirm. The agent can use `tree`, `peek` and `wait` where its Pi tool permissions allow. The link follows a moved terminal by its stable ID and requires its agent kind and live name to still match. The terminal keeps its layout, focus and existing owner. An external link grants no shell commands, keystrokes, closure or focus control.
+
+Only enable prompts when you intend to let this conversation direct the named agent. A changed or ambiguous foreground PID prevents prompt delivery. Unlink and review the terminal again after a replacement. Links expire after 24 hours. Choose **Unlink** in the switcher even if a terminal is gone. Each conversation has its own link.
+
+### Observe Herdr Core experimentally
+
+The **Core** section in the switcher uses the selected `hc` context independently of the TUI. It checks `hc server status --json` before initial connection and retries. `hc ls --json` provides a bounded list of terminal addresses and reported states. `hc events --json` signals a refresh. Remote addresses retain their machine prefix. TUI tools continue to use `herdr`. A Core state alone cannot prove that a job succeeded. This integration has been tested with simulated CLI responses.
 
 ## Terminal controls
 
-Open the panel from the composer, **Open Herdr** or the session **+** menu. If an agent is waiting for input, the composer count takes you to a waiting pane, preferring this session. Otherwise it opens a session shell or Herdr’s focused pane.
+Open the panel from the composer, **Open Herdr** or the session **+** menu. If an agent is waiting for input, the composer count takes you to a waiting pane in this session or linked to this conversation. Otherwise it opens a session shell or Herdr’s focused pane.
 
 | To do this | In the panel |
 | --- | --- |
-| Start a project shell | Choose **Herdr · New project shell** or **+** next to **Project panes**. The directory defaults to the current Pi project. Enter an existing name to reopen its shell. |
+| Start a project shell | Choose **Herdr · New project shell** or **+** next to **Project panes**. The directory defaults to the current Pi project. Enter an existing name to reopen its shell. New shells get a separate workspace by default. Select **New tab in this workspace** to reuse the current one without changing Herdr focus. |
 | Find a pane | Click the title. Search by pane, agent or path. Filter by agent type, **Needs input**, **This session** or pins. The amber count jumps to the next waiting agent. |
 | Organize the workspace | Use **+** to create a workspace, tab, split or session shell. **More actions** lets you pin, rename, move, resize, close or focus a pane. |
 | Watch a second terminal | Choose **Split monitor**. The second screen is read-only. Choose **Swap main and monitor** to type there. Narrow panels stack both screens. |
@@ -57,6 +69,8 @@ Click or tap the terminal to type. IME input is supported. **Keys** exposes touc
 
 ## Jobs and notifications
 
+The Coding sidebar groups waiting agents, failures, ready results and lost links for the current project. Open a row to return to its terminal or run. Marking a run handled hides the reminder for you. It leaves the result available for collection.
+
 Expand **Session jobs** in the unfiltered switcher. **All sessions** includes other Pi sessions on the same Herdr server. Each row shows a shell’s latest recorded job, the source session and who can type. Open a row or choose **Monitor this shell**. The command palette offers **Herdr · Open latest session command** and **Herdr · Open a failed session job**.
 
 The composer shows up to three notices. Select a notice or a tool card to open its run. The shared snapshot usually refreshes every three seconds on visible pages. Expanded active history refreshes every 1.2 seconds. A brief intermediate state may be missed.
@@ -65,7 +79,7 @@ In **Preferences**, adjust long-task notices from 10 seconds to one hour. The de
 
 **To interrupt a local job on Linux**, open the running record in the primary pane and confirm **Interrupt**. The server checks both terminal and run ID before sending Ctrl+C. Check the result since programs can defer or ignore this key.
 
-**To investigate a failure**, choose **Ask Pi to diagnose**. Review the command, directory, exit code and retained logs. Remove secrets before adding the report to a draft. Runs from the current session can link back to the originating conversation.
+**To investigate a failure**, choose **Ask Pi to diagnose**. Review the command, directory, exit code and retained logs. Remove secrets before adding the report to a draft. Runs from the current session can link back to the originating conversation. **Ask Pi to recheck** prepares an editable draft for a failed run with a known launch directory. Verify the machine, directory, changed files and side effects before sending it. Nothing executes on click. Expand earlier results to compare up to three previous exit codes for the same shell, directory and command. Different environments or revisions can yield different outcomes.
 
 ## Agent tools
 
@@ -76,19 +90,23 @@ Enable individual tools under **Herdr tools**. Names are scoped to the Pi sessio
 | `open`, `list`, `close` | Open a shell without changing focus, list this session’s shells or close a shell and stop its processes. |
 | `run` | Run a local script, inspect a preview or collect output and exit status. |
 | `send`, `read`, `capture` | Type text or keys, consume new output using the session’s shared cursor or inspect the screen and scrollback. |
-| `tree`, `peek`, `focus` | Inspect the configured Herdr session or focus a workspace or agent. |
+| `tree`, `peek`, `focus` | Inspect visible terminals. Focus applies only to the session’s own targets by default. |
 | `prompt`, `wait` | Prompt a recognized agent or wait for its state. Use the pane ID from `tree` if an agent name is ambiguous. |
 
 ### Run a local check
 
-In a project that defines `npm run check`, create a shell once and reuse it. A timeout only ends the wait. Omit `command` to collect the same run without starting another build.
+In a project that defines `npm run check`, create a shell once and reuse it. A timeout only ends the wait. Use the returned `runId` to collect the same run. A new command cannot replace a finished, uncollected result.
 
 ```js
 await tools.zero__herdr__tools__open({ name: "build" });
 const run = tools.zero__herdr__tools__run;
 const result = await run({ shell: "build", command: "npm run check", timeout: 30 });
-return result.timedOut ? await run({ shell: "build", timeout: 120 }) : result;
+return result.timedOut ? await run({ shell: "build", collect: result.runId, timeout: 120 }) : result;
 ```
+
+If the second wait times out, repeat with the same ID. A stale ID fails without collecting a different run. A different conversation in this Pi session can deliberately take over by exact ID. Omitting both `command` and `collect` is supported for the originating conversation and older runs with no recorded origin. Keep `collect` separate from `command`, `preview` and `wake`.
+
+For a local Herdr target, `open` only resolves a default project folder or relative `cwd` when the conversation’s machine is this device. Give an absolute local directory to open a local shell from a remote project.
 
 `run` sources a private script in the existing shell. Directory changes, exports and functions persist. Use `send` for interactive programs. Input sent with `send` or typed into the terminal does not create a `run` record.
 
@@ -107,7 +125,7 @@ if (id) return await tools.zero__herdr__tools__run({ shell: "build", preview: id
 | --- | --- |
 | `pending` | The shell has yet to start the script. |
 | `running` | The job is active. Its pending state survives a worker reload while the terminal remains available. |
-| `ready` | The job finished. Collect it with `run({ shell })` before starting a new command. |
+| `ready` | The job finished. Collect it with `run({ shell, collect: runId })` before starting a new command. |
 | `completed` | A result was collected or archived. Check `exitCode` for success or failure. |
 | `interrupted` | The command returned 130 or the Linux shell returned to its prompt without writing a status. The latter can yield `exitCode: null`. |
 | `exited` | The shell left without reporting a status. `exit N` ends the shell itself. |
@@ -125,13 +143,13 @@ return await tools.zero__herdr__tools__run({
 });
 ```
 
-After a timeout, `watching: true` confirms scheduling. Pi Durable checks the pending job for up to 24 hours. Completion or interruption can start an agent turn in the original conversation. The message carries the run ID and status only. Collection or replacement before detection ends the watch. Match the ID with `list` before collecting.
+After a timeout, `watching: true` confirms scheduling. Pi Durable checks the pending job for up to 24 hours. Completion or interruption can start an agent turn in the original conversation. The message carries the run ID and status only. Collection before detection ends the watch. Match the shell with `list` and collect the exact ID in the wake message.
 
 ### Storage and access
 
 A local preview records the command, working directory, conversation key, timestamps, status and output tail. If a shell closes outside Pi, files may remain until temporary storage is cleaned. Layout preferences store project paths, terminal IDs and display names for up to 16 layouts in each of 64 folders.
 
-Manual control applies to this plugin’s `run`, `send`, `prompt` and `close` operations. It cannot revoke input already sent or block other Herdr clients. Tools such as `tree`, `peek`, `focus`, `prompt` and `wait` can access other sessions’ panes. Review the [security guide](../SECURITY.md) before granting access.
+Manual control applies to this plugin’s `run`, `send`, `prompt` and `close` operations. It cannot revoke input already sent or block other Herdr clients. Explicit links and `PI_HERDR_SCOPE=all` can expose other sessions’ panes. Review the [security guide](../SECURITY.md) before granting access.
 
 ## Troubleshooting
 

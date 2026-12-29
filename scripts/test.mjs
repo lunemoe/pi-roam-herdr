@@ -22,6 +22,7 @@ try {
 			"@earendil-works/pi-roam/v1/testing/register",
 			"--test",
 			"--test-timeout=120000",
+			"--test-concurrency=4",
 			...(page ? ["--test-force-exit", "test/*.test.tsx"] : ["test/*.test.ts"]),
 		],
 		{
@@ -31,6 +32,9 @@ try {
 				...process.env,
 				PI_HERDR_BIN: join(stage, "no-live-herdr"),
 				PI_HERDR_MACHINE: "",
+				PI_HERDR_CORE_BIN: "",
+				PI_HERDR_HISTORY: "",
+				PI_HERDR_SCOPE: "",
 				PI_HERDR_SESSION: "",
 				TMPDIR: stage,
 			},

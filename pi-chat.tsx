@@ -89,12 +89,10 @@ export function ComposerHerdr(props: ComposerButtonProps) {
 			notify();
 		};
 	}, [key, props]);
-	const presence = useHerdrPresence(props.where.session ?? "");
+	const presence = useHerdrPresence(props.where.session, props.where.conversation);
 	if (!key || !side) return null;
 	const blocked = presence.blocked.length;
-	const title = blocked
-		? `${t("openHerdr")} · ${t("attention")} ${blocked}${presence.ownBlocked.length ? ` · ${t("ownShells")} ${presence.ownBlocked.length}` : ""}`
-		: t("openHerdr");
+	const title = blocked ? `${t("openHerdr")} · ${t("attention")} ${blocked}` : t("openHerdr");
 	return (
 		<button
 			type="button"

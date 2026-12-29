@@ -7,12 +7,40 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { errorText, herdrPrefix } from "./herdr-cli.ts";
-import type { HerdrPane } from "./types.ts";
+import { errorText, herdrPrefix, herdrSnapshot } from "./herdr-cli.ts";
+import { freshPane, PANE_ID } from "./identity.ts";
+import { withPaneWriteLock } from "./shell-open-lock.ts";
+import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 /** How long a takeover lasts; the page may renew it while the person keeps the terminal. */
 export const CONTROL_MS = 15 * 60_000;
 const MAX_TEXT = 1024;
+
+function validTerminal(id: unknown): id is string {
+	return typeof id === "string" && id.length > 0 && id.length <= MAX_TEXT && !id.includes("\0");
+}
+
+/** Identity only. Caller checks owner access or agent scope separately, and agent writes must check manual control. */
+export async function checkedPane(id: string, terminal: string) {
+	const snapshot = await herdrSnapshot(10_000);
+	const pane = freshPane(snapshot, id, terminal);
+	if (!pane) throw new Error(`herdr: stale pane: ${id} is not open with that terminal`);
+	return { pane, snapshot };
+}
+
+/** Re-resolve under the same locks as delivery. Keep any subsequent wait for a command or agent outside. */
+export async function withCheckedPane<T>(
+	id: string,
+	terminal: string | undefined,
+	write: (pane: HerdrPane, snapshot: HerdrSnapshot) => Promise<T>,
+): Promise<T> {
+	if (!PANE_ID.test(id) || !validTerminal(terminal))
+		throw new Error("herdr: writes require a pane and stable terminal id");
+	return withPaneWriteLock(id, terminal, async () => {
+		const { pane, snapshot } = await checkedPane(id, terminal);
+		return write(pane, snapshot);
+	});
+}
 
 /** Raised when an agent tool would write to a terminal a person has taken over. */
 export class ControlError extends Error {
@@ -42,7 +70,7 @@ async function controlDirectory(): Promise<string> {
 /** The takeover file of `pane`'s stable terminal (never its pane id), or null when it has no terminal id. */
 async function fileOf(pane: HerdrPane): Promise<string | null> {
 	const terminal = pane.terminal_id;
-	if (typeof terminal !== "string" || terminal === "" || terminal.length > MAX_TEXT) return null;
+	if (!validTerminal(terminal)) return null;
 	const dir = await controlDirectory();
 	const name = createHash("sha256").update(terminal).digest("hex");
 	return join(dir, `${name}.json`);
@@ -90,7 +118,7 @@ export async function controlUntil(pane: HerdrPane): Promise<number> {
  * taken over. `action` names what was refused in the message.
  */
 export async function assertAgentWrite(pane: HerdrPane, action: string): Promise<void> {
-	if (typeof pane.terminal_id !== "string" || pane.terminal_id === "" || pane.terminal_id.length > MAX_TEXT)
+	if (!validTerminal(pane.terminal_id))
 		throw new Error(`herdr: ${action} refused: the pane has no stable terminal id`);
 	const until = await controlUntil(pane);
 	if (until > 0) throw new ControlError(until, action);

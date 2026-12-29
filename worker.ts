@@ -7,6 +7,7 @@ import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { defineExtension, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
 	HarnessPlugins,
+	HeldThings,
 	SessionHarness,
 	SessionSettings,
 	switchedTools,
@@ -14,14 +15,14 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { herdrPlugin } from "./plugin.ts";
-import { herdrTools } from "./tools.ts";
+import { hasLocalWork, herdrTools } from "./tools.ts";
 import { wakeTask } from "./wake.ts";
 
 export default defineFacet((host, self) => {
 	switchesTools(self, HerdrToolsKind, {
 		description:
 			"Herdr: persistent shells kept in Herdr panes (open, run, send, read, capture, list, close), and seeing and " +
-			"driving the Herdr session's workspaces, panes and agents (tree, peek, prompt, wait, focus).",
+			"observing linked external agents (tree, peek, wait). Use prompt only when authorized, focus only on request. Use bash for short commands.",
 		names: HERDR_SWITCHES,
 		seed: "Herdr tools",
 	});
@@ -30,6 +31,7 @@ export default defineFacet((host, self) => {
 	contribute(host, herdrPlugin.id("agent"), (self) => {
 		const session = self.registry(WorkerRuntime).value.session;
 		const harness = self.registry(SessionHarness);
+		const held = self.registry(HeldThings);
 		const completion = wakeTask(self.registry(SessionSettings));
 		self.contribute(HarnessPlugins, [defineExtension({ name: herdrPlugin.id("tasks"), tasks: [completion] })]);
 		switchedTools(
@@ -39,6 +41,7 @@ export default defineFacet((host, self) => {
 				session,
 				async (conversation, context) => harness.value?.location(conversationKey(conversation), context),
 				completion,
+				async (location) => hasLocalWork(held.value, location.machine),
 			),
 		);
 	});

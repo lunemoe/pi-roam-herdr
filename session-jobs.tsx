@@ -59,7 +59,8 @@ export function SessionJobs({
 									? "activityFailed"
 									: "activityDone",
 		);
-		return job.status === "failed" && job.run.exitCode !== null ? `${base} · ${job.run.exitCode}` : base;
+		const outcome = job.status === "failed" && job.run.exitCode !== null ? `${base} · ${job.run.exitCode}` : base;
+		return job.problem && job.run.uncollected ? `${outcome} · ${t("jobReady")}` : outcome;
 	};
 	const tone = (job: JobEntry): JobStatus => (job.active ? "running" : job.problem ? "failed" : job.status);
 	return (

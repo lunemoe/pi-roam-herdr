@@ -5,7 +5,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { PAGE_SIGN_IN_STORAGE } from "@earendil-works/pi-roam/v1";
+import { PAGE_SIGN_IN_STORAGE, type SessionId, sessionOf } from "@earendil-works/pi-roam/v1";
+import { ROOT_MAIN, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { PreferenceViews } from "@earendil-works/pi-roam/v1/web/preferences";
@@ -22,7 +23,7 @@ import { INPUT_PATH } from "../paths.ts";
 import { useHerdrFiles } from "../pi-files.tsx";
 import { HerdrAppearance, HerdrPins } from "../settings.ts";
 import { AppearancePicker } from "../settings-view.tsx";
-import { herdrCalls, ownerToken, removePane, setupHerdr } from "./herdr-page.node.ts";
+import { addPane, herdrCalls, ownerToken, recordFailure, removePane, setupHerdr } from "./herdr-page.node.ts";
 
 type Posted = {
 	readonly pane: string;
@@ -35,11 +36,18 @@ const SCREENS: Readonly<Record<string, string>> = { "w1:p1": "one\n", "w1:p2": "
 const WAIT = { timeout: 5000 };
 
 /** Draws the plugin's own side entry, as a session's side area hosts it. */
-function HerdrPaneHost() {
+function HerdrPaneHost({
+	session,
+	draftEnabled = true,
+}: {
+	readonly session: SessionId;
+	readonly draftEnabled?: boolean;
+}) {
 	const [piece, setPiece] = useState<readonly string[]>([]);
 	const parts = useRegistry(SessionParts);
 	const [draft, add] = useState("");
 	const [opener, opened] = useState("");
+	const [target, setTarget] = useState<string>();
 	const composer = useRegistry(ComposerParts)?.get("pi-roam-herdr.composer")?.value;
 	const Footer = composer?.slot === "footer" ? composer.component : undefined;
 	const entry = parts?.find((part) => part.slot === "side" && part.part === HerdrPane.part);
@@ -49,18 +57,22 @@ function HerdrPaneHost() {
 		<SessionSideProvider
 			value={{
 				area: "testing",
-				open: (entry: string | { part: string }) => opened(typeof entry === "string" ? entry : entry.part),
+				open: (entry: string | { part: string }, value?: unknown) => {
+					opened(typeof entry === "string" ? entry : entry.part);
+					setTarget(typeof value === "string" ? value : undefined);
+				},
 			}}
 		>
 			<OpenConversationProvider value={opened}>
-				<div style={{ position: "absolute", left: "-500px" }} data-opener={opener} data-draft={draft}>
-					{Footer && (
+				<div
+					style={{ position: "absolute", left: "-500px" }}
+					data-opener={opener}
+					data-opener-target={target}
+					data-draft={draft}
+				>
+					{draftEnabled && Footer && (
 						<Footer
-							where={{
-								workspace: "workspace:test" as never,
-								session: "session:test" as never,
-								conversation: "conversation:test" as never,
-							}}
+							where={{ workspace: session, session, conversation: ROOT_MAIN }}
 							insert={(value) => add(String(value))}
 							focus={() => {}}
 						/>
@@ -71,21 +83,46 @@ function HerdrPaneHost() {
 					data-herdr-host=""
 					style={{ display: "flex", width: "100vw", height: "100vh", flexDirection: "column" }}
 				>
-					<Component
-						session={"session:test" as never}
-						conversation={"conversation:test" as never}
-						piece={piece}
-						onPiece={setPiece}
-					/>
+					<Component session={session} conversation={ROOT_MAIN} piece={piece} onPiece={setPiece} />
 				</div>
 			</OpenConversationProvider>
 		</SessionSideProvider>
 	);
 }
 
-/** Opens the page as the owner, with the fake Herdr ready and the page's input requests recorded. */
+type Page = Awaited<ReturnType<typeof componentPage>>;
+
+/** Opens the owner's page and creates its real session, before pointing the plugin at the fake Herdr. */
+async function preparedPage({ unrelatedBlocked = false } = {}) {
+	const page = await componentPage({ as: "owner" });
+	sessionStorage.setItem(PAGE_SIGN_IN_STORAGE, await ownerToken(page.person));
+	const workspace = await page.things.makeWorkspace({
+		kind: SessionWorkspace.name,
+		workspace: page.pi,
+		name: "Herdr page session",
+		input: { model: null, location: null },
+		by: { kind: "person", person: page.person },
+	});
+	const session = sessionOf(workspace);
+	await setupHerdr(session);
+	if (unrelatedBlocked) {
+		await addPane({
+			pane_id: "w2:p2",
+			terminal_id: "term_06",
+			workspace_id: "w2",
+			tab_id: "w2:t1",
+			title: "Unrelated reviewer",
+			agent: "codex",
+			agent_status: "blocked",
+			cwd: "/work/unrelated",
+		});
+	}
+	return { page, session };
+}
+
+/** Opens the page with the fake Herdr ready and the page's input requests recorded. */
 async function herdrPage() {
-	await setupHerdr();
+	const { page, session } = await preparedPage();
 	const posts: Posted[] = [];
 
 	const originalFetch = window.fetch.bind(window);
@@ -97,18 +134,16 @@ async function herdrPage() {
 		}
 		return originalFetch(input, init);
 	};
-	const page = await componentPage({ as: "owner" });
-	sessionStorage.setItem(PAGE_SIGN_IN_STORAGE, await ownerToken(page.person));
-	page.render(<HerdrPaneHost />);
+	page.render(<HerdrPaneHost session={session} />);
 	await waitFor(
 		() => assert.ok(document.querySelector("pre")?.textContent?.includes("npm test"), "the snapshot is drawn"),
 		WAIT,
 	);
-	return { page, posts };
+	return { page, posts, session };
 }
 
 /** Clicks the pane's button by its pane ID and waits for its terminal to show its screen. */
-async function selectPane(page: Awaited<ReturnType<typeof componentPage>>, paneId: string) {
+async function selectPane(page: Page, paneId: string) {
 	await page.user.click(await page.screen.findByRole("button", { name: new RegExp(paneId) }));
 	await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes(SCREENS[paneId])), WAIT);
 }
@@ -310,9 +345,9 @@ describe("the Herdr pane", () => {
 	});
 	it("opens beside chat, previews a quote, and inserts only reviewed text into the same conversation", async () => {
 		const { page, posts } = await herdrPage();
-		const button = (name: string) => page.screen.getByRole("button", { name });
 		assert.equal(document.querySelector("[data-herdr-host]")?.getAttribute("data-placement"), "beside");
-		button("Open Herdr").click();
+		// The host keeps the composer footer off-screen; a direct click exercises the plugin, not pointer hit testing.
+		page.screen.getByRole("button", { name: /^Open Herdr/ }).click();
 		await waitFor(() =>
 			assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), HerdrPane.part),
 		);
@@ -324,27 +359,56 @@ describe("the Herdr pane", () => {
 		window.getSelection()?.removeAllRanges();
 		window.getSelection()?.addRange(range);
 		await page.user.click(await page.screen.findByRole("button", { name: "Quote selection" }));
-		const preview = page.screen.getByRole("textbox", { name: "Output" }) as HTMLTextAreaElement;
-		assert.equal(preview.value.trim(), "npm test");
+		const preview = (await page.screen.findByRole("textbox", {
+			name: "Text to add to the draft",
+		})) as HTMLTextAreaElement;
+		assert.match(preview.value, /Herdr · build \(w1:p2\)/);
+		assert.match(preview.value, /```text\n\s*npm test\n```/);
 		assert.equal(document.querySelector("[data-draft]")?.getAttribute("data-draft"), "");
 		await page.user.clear(preview);
 		await page.user.type(preview, "just this");
-		await page.user.click(button("Add to draft"));
-		assert.match(
-			document.querySelector("[data-draft]")?.getAttribute("data-draft") ?? "",
-			/build \(w1:p2\)\n```text\njust this\n```/,
-		);
-		assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), "conversation:test");
+		assert.equal(document.querySelector("[data-draft]")?.getAttribute("data-draft"), "", "typing does not insert");
 		assert.equal(posts.length, 0);
+		const add = await page.screen.findByRole("button", { name: "Add to draft" });
+		await waitFor(() => assert.equal(add.hasAttribute("disabled"), false), WAIT);
+		await page.user.click(add);
+		assert.equal(document.querySelector("[data-draft]")?.getAttribute("data-draft"), "just this");
+		assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), ROOT_MAIN);
+		assert.equal(posts.length, 0);
+	});
+	it("keeps an edited quote out of the draft when no target composer can receive it", async () => {
+		const { page, session } = await preparedPage();
+		page.render(<HerdrPaneHost session={session} draftEnabled={false} />);
+		await waitFor(
+			() => assert.ok(document.querySelector("pre")?.textContent?.includes("npm test"), "the snapshot is drawn"),
+			WAIT,
+		);
+		await page.user.click(await page.screen.findByRole("button", { name: "Quote in session" }));
+		const preview = (await page.screen.findByRole("textbox", {
+			name: "Text to add to the draft",
+		})) as HTMLTextAreaElement;
+		assert.match(preview.value, /npm test/);
+		await page.user.clear(preview);
+		await page.user.type(preview, "unsent review");
+		await page.screen.findByRole("button", { name: "Open conversation" }, WAIT);
+		assert.equal(preview.value, "unsent review", "the edited text stays in the review");
+		assert.equal(page.screen.queryByRole("button", { name: "Add to draft" }), null);
+		assert.ok(
+			await page.screen.findByText("Open the selected conversation to add this to its draft.", undefined, WAIT),
+		);
+		assert.equal(document.querySelector("[data-draft]")?.getAttribute("data-draft"), "");
+		await page.user.click(page.screen.getByRole("button", { name: "Open conversation" }));
+		assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), ROOT_MAIN);
+		assert.equal(document.querySelector("[data-draft]")?.getAttribute("data-draft"), "");
 	});
 	it("returns from a blocked agent, pins the shell, and changes appearance in a narrow side pane", async () => {
 		const { page, posts } = await herdrPage();
-		const button = (name: string) => page.screen.getByRole("button", { name });
+		const button = (name: string | RegExp) => page.screen.getByRole("button", { name });
 		const host = document.querySelector<HTMLElement>("[data-herdr-host]")!;
 		host.style.width = "390px";
 		host.style.height = "620px";
 		await waitFor(() => assert.equal(document.querySelector("nav"), null), WAIT);
-		await page.user.click(button("Next waiting agent"));
+		await page.user.click(button(/^Next waiting agent/));
 		await waitFor(() => assert.equal(document.querySelector("code")?.textContent, "w1:p3"));
 		await page.user.click(button("Previous pane"));
 		await waitFor(() => assert.equal(document.querySelector("code")?.textContent, "w1:p2"));
@@ -358,7 +422,7 @@ describe("the Herdr pane", () => {
 		await page.user.click(button("Light"));
 		assert.equal(getComputedStyle(document.querySelector("[data-herdr]")!).colorScheme, "light");
 		await page.user.keyboard("{Escape}");
-		await page.user.click(button("Next waiting agent"));
+		await page.user.click(button(/^Next waiting agent/));
 		await waitFor(() => assert.equal(document.querySelector("code")?.textContent, "w1:p3"));
 		await page.user.click(button("Switch pane"));
 		await page.user.click(button("Needs input"));
@@ -392,7 +456,7 @@ describe("the Herdr pane", () => {
 		assert.equal(document.querySelector("textarea"), null);
 	});
 	it("shares a newly created named shell with this session without sending a command", async () => {
-		const { page, posts } = await herdrPage();
+		const { page, posts, session } = await herdrPage();
 		const button = (name: string) => page.screen.getByRole("button", { name });
 		await page.user.click(button("Create in Herdr"));
 		await page.user.click(button("New session shell"));
@@ -404,7 +468,7 @@ describe("the Herdr pane", () => {
 		assert.equal(posts.length, 0);
 		assert.ok(
 			(await herdrCalls()).some(
-				(args) => args.includes("pi_roam_session=session:test") && args.includes("pi_roam_shell=lint"),
+				(args) => args.includes(`pi_roam_session=${session}`) && args.includes("pi_roam_shell=lint"),
 			),
 		);
 	});
@@ -452,7 +516,9 @@ describe("the Herdr pane", () => {
 			WAIT,
 		);
 		await page.user.click(button("Quote filtered"));
-		const preview = page.screen.getByRole("textbox", { name: "Output" }) as HTMLTextAreaElement;
+		const preview = page.screen.getByRole("textbox", {
+			name: "Text to add to the draft",
+		}) as HTMLTextAreaElement;
 		assert.match(preview.value, /ready/);
 		assert.doesNotMatch(preview.value, /Finished/);
 		await page.user.click(button("Cancel"));
@@ -499,25 +565,30 @@ it("opens local folders and relative paths via Pi Files and hides remote links",
 });
 
 let seenViews: readonly { preference: { name: string } }[] = [];
-it("shows waiting agents on the Pi composer button without opening the panel", async () => {
-	await setupHerdr();
-	const page = await componentPage({ as: "owner" });
-	sessionStorage.setItem(PAGE_SIGN_IN_STORAGE, await ownerToken(page.person));
-	page.render(<HerdrPaneHost />);
+it("shows only this session's waiting agent on the Pi composer button", async () => {
+	const { page, session } = await preparedPage({ unrelatedBlocked: true });
+	page.render(<HerdrPaneHost session={session} />);
 	await waitFor(() => {
 		const button = document.querySelector<HTMLElement>('[data-herdr-attention="1"]');
-		assert.ok(button, "blocked agent appears on the composer button");
-		assert.match(button.getAttribute("title") ?? "", /Needs input 1/);
-		assert.equal(button.getAttribute("aria-label"), "Open Herdr");
+		assert.ok(button, "this session's blocked agent appears on the composer button");
+		assert.equal(button.getAttribute("title"), "Open Herdr · Needs input 1");
+		assert.equal(button.getAttribute("aria-label"), "Open Herdr · Needs input 1");
 	}, WAIT);
 	const opener = document.querySelector<HTMLElement>('[data-herdr-attention="1"]')!;
+	// The footer is outside the visible layout; its DOM click still goes through the composer button's handler.
 	opener.click();
 	await waitFor(
 		() => assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), HerdrPane.part),
 		WAIT,
 	);
+	assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener-target"), "term_03");
 	await removePane("w1:p3");
 	await waitFor(() => assert.equal(document.querySelector("[data-herdr-attention]"), null), { timeout: 7000 });
+	assert.equal(document.querySelector("[data-opener]")?.getAttribute("data-opener"), HerdrPane.part);
+	assert.ok(
+		document.querySelector<HTMLElement>('button[aria-label="Open Herdr"]'),
+		"the unrelated blocked pane never reaches the composer badge",
+	);
 });
 
 function NativePreferences() {
@@ -551,4 +622,48 @@ it("uses one native preference row, saves appearance in Pi, and shares the saved
 	);
 	assert.equal(HerdrPins.name, "zero.herdr.pins");
 	assert.equal(HerdrAppearance.name, "zero.herdr.appearance");
+});
+
+it("links and unlinks an existing terminal without sending input or changing its layout", async () => {
+	const { page, posts } = await herdrPage();
+	await selectPane(page, "w1:p1");
+	const click = async (name: string | RegExp) =>
+		page.user.click(await page.screen.findByRole("button", { name }, WAIT));
+	await click("More actions");
+	await click("Link to this conversation");
+	assert.ok(page.screen.getByText(/For 24 hours/));
+	assert.equal(page.screen.queryByRole("checkbox", { name: /allow prompts/ }), null);
+	await click("Link terminal");
+	await click(/Unlink · pi/);
+	await waitFor(() => assert.equal(page.screen.queryByRole("button", { name: /Unlink · pi/ }), null), WAIT);
+	assert.deepEqual(posts, []);
+	assert.equal(
+		(await herdrCalls()).some(
+			([group, action]) => group === "pane" && ["close", "move", "report-metadata", "run"].includes(action),
+		),
+		false,
+	);
+});
+
+it("reviews a recheck with its original ID, command and directory without leaking logs or sending it", async () => {
+	const { page, session } = await preparedPage();
+	await recordFailure();
+	page.render(<HerdrPaneHost session={session} />);
+	await page.user.click(await page.screen.findByRole("button", { name: /npm run verify/ }, WAIT));
+	const review = await page.screen.findByRole("button", { name: "Ask Pi to recheck" }, WAIT);
+	assert.ok(page.screen.getByText(/Earlier results in this folder/));
+	await page.user.click(review);
+	const preview = (await page.screen.findByRole("textbox", {
+		name: "Text to add to the draft",
+	})) as HTMLTextAreaElement;
+	for (const text of ["run-failed", "npm run verify", "/work/package", "exit 1"])
+		assert.ok(preview.value.includes(text), preview.value);
+	assert.doesNotMatch(preview.value, /private test output|run-past/);
+	assert.equal(document.querySelector("[data-draft]")?.getAttribute("data-draft"), "");
+	assert.equal(
+		(await herdrCalls()).some(
+			([group, action]) => group === "pane" && ["send-text", "send-keys", "run"].includes(action),
+		),
+		false,
+	);
 });

@@ -10,15 +10,20 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { CommandActivity, failedRun, sessionRuns } from "./activity.tsx";
 import { useHerdrState } from "./alerts.ts";
+import { attentionMessages } from "./attention-messages.ts";
+import { registerAttention } from "./attention-view.tsx";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { HerdrPane } from "./contract.web.ts";
+import { coreMessages } from "./core-messages.ts";
 import { runFilterMessages } from "./filter-messages.ts";
 import { jobMessages } from "./job-messages.ts";
+import { linkMessages } from "./link-messages.ts";
 import { messages } from "./messages.ts";
 import { paneRoute } from "./navigation.ts";
 import { notifyMessages } from "./notify-messages.ts";
 import { HerdrPaneView } from "./panel.tsx";
 import { ComposerHerdr, HerdrMark, HerdrTabName, paneCommands } from "./pi-chat.tsx";
+import { placementMessages } from "./placement-messages.ts";
 import { herdrPlugin } from "./plugin.ts";
 import { projectMessages } from "./project-messages.ts";
 import { runMessages } from "./run-messages.ts";
@@ -71,13 +76,18 @@ export default defineFacet((_host, self) => {
 	composerPart(self, { slot: "footer", part: herdrPlugin.id("composer"), component: ComposerHerdr });
 	composerPart(self, { slot: "below", part: herdrPlugin.id("activity"), component: CommandActivity });
 	herdrToolCards(self);
+	registerAttention(self);
 	self.contribute(Translations, [
 		...messages.translations,
+		...attentionMessages.translations,
+		...coreMessages.translations,
+		...linkMessages.translations,
 		...runMessages.translations,
 		...notifyMessages.translations,
 		...jobMessages.translations,
 		...terminalMessages.translations,
 		...projectMessages.translations,
+		...placementMessages.translations,
 		...runFilterMessages.translations,
 	]);
 	switchesPage(self, HerdrToolsKind, {

@@ -1,16 +1,18 @@
 // A worker owns one Pi session. Keep shell bookkeeping private and independent of scrollback.
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { isControlError } from "./control.ts";
 import { type HerdrPane, herdrPrefix } from "./herdr-cli.ts";
+import { isInputRejected } from "./pane-input.ts";
 import { runSummary, type ShellRunSummary, stripAnsi, truncateTail } from "./shell.ts";
+import { withShellOpenLock } from "./shell-open-lock.ts";
 import type { RunInfo } from "./types.ts";
 
 const active = new Set<string>();
 const LIMIT = 64_000;
+const RUN_ID = /^run-[a-zA-Z0-9]{1,64}$/;
 
 /** A stable key for a shell's private run state: the same across plugin reloads while terminal and session stay. */
 export function shellKey(pane: HerdrPane) {
@@ -33,7 +35,7 @@ export async function ensureShellDirectory(pane: HerdrPane) {
 	return dir;
 }
 
-// Only runCommand under the active guard may release or archive pending launches.
+// Only runCommand under the shell lock may release or archive pending launches.
 export const shellDirectory = ensureShellDirectory;
 
 function quote(path: string) {
@@ -182,7 +184,7 @@ export async function interruptibleRun(pane: HerdrPane, runId: string) {
 		!pane.terminal_id ||
 		!pane.tokens?.pi_roam_session ||
 		!pane.tokens.pi_roam_shell ||
-		!/^run-[a-zA-Z0-9]+$/.test(runId)
+		!RUN_ID.test(runId)
 	)
 		return false;
 	const root = shellStateDirectory(pane);
@@ -254,11 +256,11 @@ export async function recentRuns(pane: HerdrPane): Promise<RunInfo[]> {
 	try {
 		await checkDirectory(root);
 		const pending = await optional(join(root, "pending"));
-		const current = /^run-[a-zA-Z0-9]+$/.test(pending)
-			? await describeRun(join(root, pending)).catch(() => undefined)
-			: undefined;
+		const current = RUN_ID.test(pending) ? await describeRun(join(root, pending)).catch(() => undefined) : undefined;
 		const saved = await history(root);
-		return current ? [current, ...saved.filter((r) => r.id !== current.id)].slice(0, HISTORY_LIMIT) : saved;
+		return current
+			? [{ ...current, uncollected: true }, ...saved.filter((r) => r.id !== current.id)].slice(0, HISTORY_LIMIT)
+			: saved;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
@@ -266,8 +268,9 @@ export async function recentRuns(pane: HerdrPane): Promise<RunInfo[]> {
 }
 
 // State requests cover every pane. Hold only bounded, output-free metadata between polls. History is published by rename.
-const summaries = new Map<string, { revision: string; last: ShellRunSummary }>();
-export async function latestRunSummary(pane: HerdrPane): Promise<ShellRunSummary | undefined> {
+type OwnerSummary = ShellRunSummary & Pick<RunInfo, "conversation" | "uncollected">;
+const summaries = new Map<string, { revision: string; last: OwnerSummary }>();
+export async function latestRunSummary(pane: HerdrPane): Promise<OwnerSummary | undefined> {
 	if (
 		process.env.PI_HERDR_MACHINE?.trim() ||
 		!pane.terminal_id ||
@@ -278,9 +281,12 @@ export async function latestRunSummary(pane: HerdrPane): Promise<ShellRunSummary
 	const root = shellStateDirectory(pane);
 	await checkDirectory(root);
 	const pending = await optional(join(root, "pending"));
-	if (/^run-[a-zA-Z0-9]+$/.test(pending)) {
+	if (RUN_ID.test(pending)) {
 		const live = await liveSummary(join(root, pending)).catch(() => undefined);
-		if (live) return live;
+		if (live) {
+			const conversation = await optional(join(root, pending, "conversation"));
+			return { ...live, uncollected: true, ...(conversation ? { conversation } : {}) };
+		}
 	}
 	if (process.env.PI_HERDR_HISTORY === "0") return;
 	const info = await stat(join(root, "history.json"), { bigint: true });
@@ -289,7 +295,7 @@ export async function latestRunSummary(pane: HerdrPane): Promise<ShellRunSummary
 	if (cached?.revision === revision) return cached.last;
 	const first = (await history(root))[0];
 	if (!first) return;
-	const last = runSummary(first);
+	const last = { ...runSummary(first), ...(first.conversation ? { conversation: first.conversation } : {}) };
 	if (summaries.size >= 256) summaries.delete(summaries.keys().next().value!);
 	summaries.set(root, { revision, last });
 	return last;
@@ -318,7 +324,9 @@ async function start(root: string, command: string, submit: (line: string) => Pr
 		await writeFile(join(dir, "command"), `${command.replaceAll("\r\n", "\n")}\n`, { mode: 0o600 });
 		if (conversation) await writeFile(join(dir, "conversation"), conversation, { mode: 0o600 });
 		await writeFile(join(dir, "launch"), `${runBlock(dir)}\n`, { mode: 0o600 });
-		await writeFile(join(root, "pending"), dir.slice(root.length + 1), { flag: "wx", mode: 0o600 });
+		// Publish a complete id or nothing, even if a worker dies during the write. Never overwrite another launch.
+		await writeFile(join(dir, "id"), basename(dir), { mode: 0o600 });
+		await link(join(dir, "id"), join(root, "pending"));
 	} catch (error) {
 		await rm(dir, { recursive: true, force: true });
 		throw error;
@@ -327,14 +335,42 @@ async function start(root: string, command: string, submit: (line: string) => Pr
 	try {
 		await submit(`. ${quote(join(dir, "launch"))}`);
 	} catch (error) {
-		// Manual control rejected admission before the CLI saw this command.
-		if (isControlError(error)) await release(root, dir);
+		// Release only when admission failed before the CLI saw this command.
+		if (isInputRejected(error)) await release(root, dir);
 		throw error;
 	}
 	return dir;
 }
 
-/** A timeout limits waiting, never the command. Omit the command to collect it without submitting again. */
+async function pendingId(root: string) {
+	const id = await optional(join(root, "pending"));
+	if (id && !RUN_ID.test(id)) throw new Error("Invalid Herdr shell state");
+	return id;
+}
+
+// Recycle only an abandoned admission. Even an interrupted launch can have uncollected output.
+async function checkPrevious(root: string, id: string) {
+	const dir = join(root, id);
+	const hint = `Use run({shell, collect:"${id}"}) before starting a new command.`;
+	if ((await status(dir)) !== null || (await returnedToTerminal(dir)))
+		throw new Error(`Herdr run ${id} has an uncollected result. ${hint}`);
+	const info = await lstat(dir).catch(async (error) => {
+		if (error.code !== "ENOENT") throw error;
+		return stat(join(root, "pending"));
+	});
+	if (
+		Date.now() - info.mtimeMs < START_GRACE ||
+		(await optional(join(dir, "started"))).trim() ||
+		(await stat(join(dir, "output")).then(
+			() => true,
+			(error) => error.code !== "ENOENT",
+		))
+	)
+		throw new Error(`Herdr shell is busy or completion is unconfirmed. ${hint} Inspect the pane if needed.`);
+	await release(root, dir);
+}
+
+/** A timeout limits waiting, never the command. Collect by id, or implicitly in the originating conversation. */
 export async function runCommand(
 	root: string,
 	command: string | undefined,
@@ -342,50 +378,43 @@ export async function runCommand(
 	submit: (line: string) => Promise<void>,
 	alive?: () => Promise<boolean>,
 	conversation?: string,
+	collectId?: string,
 ) {
+	if (collectId !== undefined) {
+		if (!RUN_ID.test(collectId)) throw new Error("Invalid Herdr run ID");
+		if (command !== undefined) throw new Error("collect cannot be combined with command");
+	}
 	if (active.has(root)) throw new Error("Herdr shell is busy running another command");
 	active.add(root);
 	try {
-		const previous = await optional(join(root, "pending"));
-		if (previous && !/^run-[a-zA-Z0-9]+$/.test(previous)) throw new Error("Invalid Herdr shell state");
-		let dir = join(root, previous);
-		if (command === undefined) {
-			if (!previous) throw new Error("No pending Herdr command to collect");
+		// Bind legacy waits before acquiring the cross-worker lock. Never follow a replacement while queued.
+		const expected = command === undefined ? (collectId ?? (await pendingId(root))) : undefined;
+		if (expected === "") throw new Error("No pending Herdr command to collect");
+		// The run lock is distinct from the terminal input lock so Ctrl+C still works during a long wait.
+		return await withShellOpenLock(`run/${root}`, async () => {
+			const previous = await pendingId(root);
+			if (command !== undefined) {
+				if (previous) await checkPrevious(root, previous);
+				const dir = await start(root, command, submit, conversation);
+				return collect(root, dir, timeoutMs, alive);
+			}
+			if (previous !== expected) throw new Error(`No pending Herdr command matching ${expected} in this shell`);
+			const dir = join(root, previous);
+			if (collectId === undefined) {
+				const owner = await optional(join(dir, "conversation"));
+				if (owner && owner !== conversation)
+					throw new Error(
+						"Pending Herdr run belongs to another conversation. To take it over, verify its ID with list and explicitly specify collect.",
+					);
+			}
 			if (
 				!(await optional(join(dir, "started"))).trim() &&
 				(await status(dir)) === null &&
 				Date.now() - (await stat(join(root, "pending"))).mtimeMs > START_GRACE
 			)
 				throw new Error("Herdr command start unconfirmed. Inspect the pane before submitting a new command.");
-		} else {
-			if (previous) {
-				if ((await status(dir)) === null && !(await returnedToTerminal(dir))) {
-					// A pending marker without `started` and older than a few seconds came from a worker that died
-					// before the shell sourced anything. It can never complete; do not wedge a fresh shell forever.
-					const started = (await optional(join(dir, "started"))).trim();
-					const age = await lstat(dir)
-						.then((info) => Date.now() - info.mtimeMs)
-						.catch(async () => Date.now() - (await stat(join(root, "pending"))).mtimeMs);
-					if (
-						started !== "" ||
-						age < START_GRACE ||
-						(await stat(join(dir, "output")).then(
-							() => true,
-							(e) => e.code !== "ENOENT",
-						))
-					)
-						throw new Error(
-							"Herdr shell is busy or completion is unconfirmed. Omit command to keep waiting, or inspect the pane.",
-						);
-				}
-				if ((await optional(join(dir, "started"))).trim()) {
-					await archive(root, dir, "interrupted").catch(() => {});
-				}
-				await release(root, dir);
-			}
-			dir = await start(root, command, submit, conversation);
-		}
-		return await collect(root, dir, timeoutMs, alive);
+			return collect(root, dir, timeoutMs, alive);
+		});
 	} finally {
 		active.delete(root);
 	}
@@ -438,7 +467,7 @@ async function collect(root: string, dir: string, timeoutMs: number, alive?: () 
 
 /** Read only private status metadata. Stop watching if the original launch was collected or superseded. */
 export async function pendingResult(key: string, runId: string, conversation: string) {
-	if (!/^[a-f0-9]{64}$/.test(key) || !/^run-[a-zA-Z0-9]+$/.test(runId)) return;
+	if (!/^[a-f0-9]{64}$/.test(key) || !RUN_ID.test(runId)) return;
 	const root = join(tmpdir(), `pi-herdr-${key}`);
 	try {
 		await checkDirectory(root);
@@ -452,7 +481,9 @@ export async function pendingResult(key: string, runId: string, conversation: st
 	)
 		return;
 	const summary = await liveSummary(dir);
-	if (summary.state === "interrupted") return "was interrupted";
+	if ((await pendingId(root)) !== runId) return;
+	if (summary.state === "interrupted")
+		return summary.exitCode === null ? "was interrupted without an exit code" : "was interrupted (exit code 130)";
 	if (summary.state !== "ready" || summary.exitCode === null) return "retry";
 	return `finished with exit code ${summary.exitCode}`;
 }

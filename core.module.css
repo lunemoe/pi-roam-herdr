@@ -1,0 +1,219 @@
+/* Opt-in Herdr Core observer: quiet disclosure between the job list and project panes. */
+.core {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+	border-bottom: 1px solid var(--line, rgba(128, 128, 128, 0.2));
+	color: var(--sub, #536463);
+	font-size: 12px;
+	container-type: inline-size;
+}
+.head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 5px;
+	min-width: 0;
+	width: 100%;
+	min-height: 34px;
+	padding: 6px 7px;
+	text-align: left;
+	color: inherit;
+}
+.head strong {
+	margin-right: auto;
+	color: var(--ink, #1c2d2f);
+	font-weight: 600;
+	letter-spacing: 0.01em;
+}
+.head em,
+.head output {
+	font-style: normal;
+	font-family: inherit;
+	font-size: 11px;
+}
+.badge,
+.live,
+.working,
+.blocked {
+	padding: 1px 5px;
+	border-radius: 5px;
+	font-size: 10.5px;
+	line-height: 1.5;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+.badge {
+	border: 1px solid var(--line, rgba(128, 128, 128, 0.24));
+	color: var(--sub, #536463);
+}
+.live {
+	background: var(--soft, rgba(128, 128, 128, 0.1));
+	color: var(--sub, #536463);
+}
+.working {
+	background: var(--blue-tint, #e1edfc);
+	color: var(--blue, #1f5fa8);
+}
+.blocked {
+	background: var(--gold, #fff0db);
+	color: var(--amber, #8f4500);
+}
+.waiting {
+	color: var(--blue, #1f5fa8);
+}
+.problem {
+	color: var(--danger, #b42d38);
+}
+.chevron {
+	display: inline-flex;
+	flex: none;
+	color: var(--sub, #536463);
+}
+.chevron svg {
+	width: 15px;
+	height: 15px;
+}
+.body {
+	display: flex;
+	flex-direction: column;
+	padding: 0 7px 8px;
+}
+.note,
+.problemText {
+	display: block;
+	margin: 2px 0 4px;
+	font-family: inherit;
+	font-size: 11.5px;
+	line-height: 1.45;
+}
+.note {
+	color: var(--sub, #536463);
+}
+.problemText {
+	padding: 4px 6px;
+	border-radius: 5px;
+	background: color-mix(in srgb, var(--danger, #b42d38) 8%, transparent);
+	color: var(--danger, #b42d38);
+}
+.rows {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	max-height: 216px;
+	margin: 0;
+	padding: 0;
+	overflow: auto;
+	overscroll-behavior: contain;
+	list-style: none;
+	scrollbar-color: var(--line, rgba(128, 128, 128, 0.2)) transparent;
+}
+.row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 5px 6px;
+	min-width: 0;
+	min-height: 30px;
+	padding: 4px 5px;
+	border-radius: 5px;
+}
+.row:hover {
+	background: var(--soft, rgba(128, 128, 128, 0.08));
+}
+.row > svg {
+	width: 14px;
+	height: 14px;
+	flex: none;
+	color: var(--accent, #067565);
+}
+.address {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--ink, #1c2d2f);
+	font-family: var(--mono, ui-monospace, monospace);
+	font-size: 11.5px;
+}
+.state {
+	margin-left: auto;
+	padding: 1px 5px;
+	border-radius: 4px;
+	font-size: 10.5px;
+	white-space: nowrap;
+}
+.state[data-state="idle"],
+.state[data-state="live"] {
+	color: var(--sub, #536463);
+	background: var(--soft, rgba(128, 128, 128, 0.1));
+}
+.state[data-state="working"] {
+	color: var(--blue, #1f5fa8);
+	background: var(--blue-tint, #e1edfc);
+}
+.state[data-state="blocked"] {
+	color: var(--amber, #8f4500);
+	background: var(--gold, #fff0db);
+}
+.state[data-state="done"] {
+	color: var(--accent, #067565);
+	background: var(--herdr-tint, #e0f3ec);
+}
+.state[data-state="error"] {
+	color: var(--danger, #b42d38);
+	background: color-mix(in srgb, var(--danger, #b42d38) 9%, transparent);
+}
+.kind {
+	flex-basis: 100%;
+	order: 5;
+	font-size: 11px;
+	color: var(--amber, #8f4500);
+}
+.progress {
+	display: flex;
+	flex-basis: 100%;
+	align-items: center;
+	gap: 6px;
+	order: 6;
+	min-width: 0;
+}
+.track {
+	flex: 1;
+	height: 3px;
+	border-radius: 2px;
+	overflow: hidden;
+	background: var(--line, rgba(128, 128, 128, 0.18));
+}
+.fill {
+	display: block;
+	height: 100%;
+	border-radius: inherit;
+	background: var(--accent, #067565);
+	transition: width 160ms ease;
+}
+.progress small {
+	min-width: 28px;
+	text-align: right;
+	font-size: 10.5px;
+	font-variant-numeric: tabular-nums;
+}
+@media (pointer: coarse) {
+	.head {
+		min-height: 40px;
+	}
+}
+@container (max-width: 230px) {
+	.badge {
+		order: 8;
+	}
+	.head strong {
+		flex-basis: 100%;
+		margin-right: 0;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.fill {
+		transition: none;
+	}
+}

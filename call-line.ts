@@ -81,9 +81,11 @@ export type LineOf = (args: JsonObject) => string;
 export const CALL_LINES = {
 	[OPEN_TOOL]: (args) => `open${prefixed(" ", args.name)}${prefixed(": ", args.cwd)}`,
 	[RUN_TOOL]: (args) =>
-		args.preview
-			? `preview ${shellOf(args)}${prefixed(" ", args.preview)}`
-			: `run ${shellOf(args)}${prefixed(": ", args.command)}`,
+		args.collect
+			? `collect ${shellOf(args)}${prefixed(" ", args.collect)}`
+			: args.preview
+				? `preview ${shellOf(args)}${prefixed(" ", args.preview)}`
+				: `run ${shellOf(args)}${prefixed(": ", args.command)}`,
 	[SEND_TOOL]: (args) => `send ${shellOf(args)}: ${sentOf(args)}`,
 	[READ_TOOL]: (args) => `read ${shellOf(args)}`,
 	[CAPTURE_TOOL]: (args) => `capture ${shellOf(args)}`,

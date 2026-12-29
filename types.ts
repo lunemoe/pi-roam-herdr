@@ -29,7 +29,10 @@ export type HerdrPane = {
 	readonly supportsInterrupt?: boolean;
 	readonly viewport?: { readonly width: number; readonly height: number };
 	readonly controlUntil?: number | null;
-	readonly lastRun?: Pick<RunInfo, "id" | "state" | "startedAt" | "finishedAt" | "exitCode">;
+	readonly lastRun?: Pick<
+		RunInfo,
+		"id" | "state" | "startedAt" | "finishedAt" | "exitCode" | "conversation" | "uncollected"
+	>;
 	readonly pane_id: string;
 	readonly workspace_id: string;
 	readonly tab_id: string;
@@ -65,8 +68,20 @@ export type HerdrAgent = {
 	readonly revision?: number;
 };
 
-/** One Herdr session's live state: what `herdr api snapshot` answers. */
+/** Owner-approved association, scoped to a single Pi conversation. */
+export type TerminalLink = {
+	readonly session: string;
+	readonly conversation: string;
+	readonly terminal: string;
+	readonly agent?: string;
+	readonly name?: string;
+	readonly since: number;
+	readonly prompt?: boolean;
+};
+/** One Herdr session with optional owner-only context. */
 export type HerdrSnapshot = {
+	readonly links?: readonly TerminalLink[];
+	readonly globalAccess?: boolean;
 	readonly layouts?: readonly {
 		readonly panes?: readonly { readonly pane_id: string; readonly rect?: HerdrPane["viewport"] }[];
 	}[];
@@ -84,6 +99,7 @@ export type HerdrSnapshot = {
 export type RunInfo = {
 	readonly id: string;
 	readonly command: string;
+	readonly uncollected?: boolean;
 	readonly conversation?: string;
 	readonly cwd?: string;
 	readonly state: "pending" | "running" | "ready" | "unknown" | "completed" | "interrupted" | "exited";

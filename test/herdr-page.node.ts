@@ -12,7 +12,7 @@ import { caseServer } from "@earendil-works/pi-roam/v1/testing";
 const FAKE = fileURLToPath(new URL("./fixtures/fake-herdr.mjs", import.meta.url));
 
 /** Points the plugin at the fake CLI with a fresh snapshot and log under the run's temporary folder. */
-export async function setupHerdr(): Promise<void> {
+export async function setupHerdr(session: string): Promise<void> {
 	const folder = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "zero-herdr-page-"));
 	const state = join(folder, "state.json");
 	const log = join(folder, "log.jsonl");
@@ -47,7 +47,7 @@ export async function setupHerdr(): Promise<void> {
 				tab_id: "w1:t1",
 				title: "Shell",
 				cwd: "/work/pi-roam-herdr",
-				tokens: { pi_roam_shell: "build", pi_roam_session: "session:test" },
+				tokens: { pi_roam_shell: "build", pi_roam_session: session },
 			},
 			{
 				pane_id: "w1:p3",
@@ -58,6 +58,7 @@ export async function setupHerdr(): Promise<void> {
 				agent: "codex",
 				agent_status: "blocked",
 				cwd: "/work/ci",
+				tokens: { pi_roam_session: session },
 			},
 			{
 				pane_id: "w2:p1",
@@ -125,9 +126,39 @@ export async function herdrCalls(): Promise<string[][]> {
 		.map((line) => JSON.parse(line) as string[]);
 }
 
+/** Adds an unrelated pane to the fake snapshot, to prove per-session UI ignores it. */
+export async function addPane(pane: Record<string, unknown>) {
+	const file = process.env.FAKE_HERDR_STATE!;
+	const data = JSON.parse(readFileSync(file, "utf8"));
+	data.snapshot.panes.push(pane);
+	writeFileSync(file, JSON.stringify(data));
+}
+
 export async function removePane(id: string) {
 	const file = process.env.FAKE_HERDR_STATE!;
 	const data = JSON.parse(readFileSync(file, "utf8"));
 	data.snapshot.panes = data.snapshot.panes.filter((pane: { pane_id: string }) => pane.pane_id !== id);
 	writeFileSync(file, JSON.stringify(data));
+}
+
+/** A retained failure plus a previous matching success in the isolated test shell. */
+export async function recordFailure() {
+	const { ensureShellDirectory } = await import("../runner.ts");
+	const { snapshot } = JSON.parse(readFileSync(process.env.FAKE_HERDR_STATE!, "utf8"));
+	const root = await ensureShellDirectory(snapshot.panes[1]);
+	const now = Date.now();
+	const check = {
+		command: "npm run verify",
+		state: "completed",
+		cwd: "/work/package",
+		output: "private test output",
+		skipped: 0,
+	};
+	writeFileSync(
+		join(root, "history.json"),
+		JSON.stringify([
+			{ ...check, id: "run-failed", startedAt: now - 2000, finishedAt: now - 1000, exitCode: 1 },
+			{ ...check, id: "run-past", startedAt: now - 5000, finishedAt: now - 4000, exitCode: 0 },
+		]),
+	);
 }

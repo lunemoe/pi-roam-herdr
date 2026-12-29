@@ -4,6 +4,7 @@ import { type ComposerButtonProps, useSessionSide } from "@earendil-works/pi-roa
 import { useState } from "react";
 import s from "./activity.module.css";
 import { useHerdrState } from "./alerts.ts";
+import { HerdrHandled, isHandled } from "./attention-settings.ts";
 import { HerdrPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { belongs, runRoute } from "./navigation.ts";
@@ -39,6 +40,7 @@ export function CommandActivity({ where }: ComposerButtonProps) {
 			enabled={enabled}
 			key={where.session}
 			session={where.session}
+			conversation={where.conversation}
 			open={(target) => side.open(HerdrPane, target)}
 		/>
 	);
@@ -46,10 +48,12 @@ export function CommandActivity({ where }: ComposerButtonProps) {
 function SessionActivity({
 	enabled,
 	session,
+	conversation,
 	open,
 }: {
 	enabled: boolean;
 	session: string;
+	conversation?: string;
 	open: (target: string) => void;
 }) {
 	const { t } = useMessages(messages);
@@ -59,7 +63,12 @@ function SessionActivity({
 	const notify = readNotify(storedNotify);
 	// Desktop and composer notices use the same snapshot and long-task threshold.
 	const { body } = useHerdrState(enabled || (notify.enabled && notify.desktop));
-	const jobs = sessionRuns(body?.snapshot, session);
+	const [handled] = usePreference(HerdrHandled);
+	const jobs = sessionRuns(body?.snapshot, session).filter(
+		({ run, pane }) =>
+			(!conversation || !run.conversation || run.conversation === conversation) &&
+			!isHandled(handled, pane.terminal_id ?? "", run),
+	);
 	useSessionNotices(jobs, notify, { done: t("activityDone"), failed: t("activityFailed") }, open);
 	const [since] = useState(() => Date.now());
 	const [dismissed, setDismissed] = useState<string[]>([]);
@@ -72,8 +81,8 @@ function SessionActivity({
 		const failed = failedRun(run);
 		// finishedAt may be missing when a run ended without a stamp (ready/unknown); fall back to its start.
 		const ended = run.finishedAt ?? run.startedAt;
-		// No backlog when the composer first opens. Quietly retire routine short successes and old unknown leftovers.
-		if (!active && ended < since) return [];
+		// Uncollected results survive a reload. Handled items are filtered above.
+		if (!active && !run.uncollected && ended < since) return [];
 		if (!active && !failed && !interrupted && !ready && !unknown && !notifyWanted(run, notify)) return [];
 		const id = `${target}/${active ? "active" : "result"}`;
 		if (dismissed.includes(id)) return [];

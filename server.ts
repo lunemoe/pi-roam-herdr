@@ -16,11 +16,14 @@ import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { MySignIns } from "@earendil-works/pi-roam/v1/sign-in";
+import { HerdrHandled } from "./attention-settings.ts";
 import { storedHerdr } from "./compat.ts";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
-import { controlUntil, releaseControl, takeControl } from "./control.ts";
+import { controlUntil, releaseControl, takeControl, withCheckedPane } from "./control.ts";
+import { coreState, stopCore } from "./core-state.ts";
 import { errorText, herdr, herdrSnapshot, sharedSnapshot } from "./herdr-cli.ts";
 import { freshPane, TAB_ID } from "./identity.ts";
+import { changeLink, readLinks } from "./link-store.ts";
 import { manage, validManage } from "./manage.ts";
 import {
 	CLOSE_BAD_REQUEST,
@@ -43,6 +46,7 @@ import {
 	FOCUS_PATH,
 	INPUT_PATH,
 	INTERRUPT_PATH,
+	LINK_PATH,
 	MANAGE_PATH,
 	PANE_PATH,
 	RUNS_PATH,
@@ -61,7 +65,13 @@ const HerdrSwitches = storedHerdr.thingValue(HerdrToolsKind, "switches", switche
 const validText = (value: unknown, max: number): value is string =>
 	typeof value === "string" && value.length > 0 && value.length <= max && !value.includes("\0");
 
-type NewShell = { kind: "shell"; session: string; label?: string; cwd?: string };
+type NewShell = {
+	kind: "shell";
+	session: string;
+	label?: string;
+	cwd?: string;
+	placement?: { pane: string; workspace: string; terminal: string };
+};
 type Create =
 	| { kind: "workspace"; label?: string; cwd?: string }
 	| { kind: "tab"; workspace: string; label?: string; cwd?: string }
@@ -70,13 +80,26 @@ type Create =
 function validCreate(body: unknown): body is Create | NewShell {
 	if (body === null || typeof body !== "object") return false;
 	const b = body as Record<string, unknown>;
-	if (b.kind === "shell")
+	if (b.kind === "shell") {
+		const place = b.placement as Record<string, unknown> | undefined;
+		if (
+			place !== undefined &&
+			(!place ||
+				typeof place !== "object" ||
+				!validText(place.pane, 128) ||
+				!PANE_ID.test(place.pane) ||
+				!validText(place.workspace, 128) ||
+				!WORKSPACE_ID.test(place.workspace) ||
+				!validText(place.terminal, 1024))
+		)
+			return false;
 		return (
 			typeof b.session === "string" &&
 			/^[a-zA-Z0-9_:-]{1,128}$/.test(b.session) &&
 			(b.label === undefined || (typeof b.label === "string" && isShellName(b.label))) &&
 			(b.cwd === undefined || (validText(b.cwd, 4096) && isAbsolute(b.cwd)))
 		);
+	}
 	if (b.kind !== "workspace" && b.kind !== "tab" && b.kind !== "split") return false;
 	if (b.label !== undefined && !validText(b.label, 256)) return false;
 	if (b.cwd !== undefined && !validText(b.cwd, 4096)) return false;
@@ -151,8 +174,12 @@ function json(value: Record<string, unknown>): HttpResponse {
 
 export default defineFacet((host, self) => {
 	serveToolSwitches(host, HerdrToolsKind, HERDR_SWITCHES, HerdrSwitches);
-	self.contribute(Preferences, [HerdrAppearance, HerdrPins, HerdrActivity, HerdrNotify, ProjectLayouts]);
+	self.contribute(Preferences, [HerdrAppearance, HerdrPins, HerdrActivity, HerdrNotify, ProjectLayouts, HerdrHandled]);
 	contribute(host, herdrPlugin.id("routes"), (self) => {
+		self.open(
+			async () => undefined,
+			() => stopCore(),
+		);
 		self.contribute(Http, {
 			routes: {
 				/** The live Herdr snapshot, or why it could not be read (Herdr not running, CLI not found). */
@@ -161,6 +188,7 @@ export default defineFacet((host, self) => {
 						if (!(await owner(ctx))) return { kind: "error", status: 403 };
 						try {
 							const snapshot = await sharedSnapshot(5000);
+							const links = await readLinks();
 							const local = !process.env.PI_HERDR_MACHINE?.trim();
 							const sizes = new Map(
 								snapshot.layouts?.flatMap(
@@ -184,7 +212,27 @@ export default defineFacet((host, self) => {
 									};
 								}),
 							);
-							return json({ ok: true, snapshot: { ...snapshot, panes }, local });
+							return json({
+								ok: true,
+								snapshot: { ...snapshot, panes, links, globalAccess: process.env.PI_HERDR_SCOPE === "all" },
+								local,
+								core: coreState(),
+							});
+						} catch (error) {
+							const core = coreState();
+							if (core) return json({ ok: true, core, snapshot: {}, local: false, tuiError: errorText(error) });
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
+				[`POST ${LINK_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const data = await request.json(8192).catch(() => null);
+						if (!data || typeof data !== "object") return { kind: "error", status: 400 };
+						try {
+							await changeLink(data);
+							return json({ ok: true });
 						} catch (error) {
 							return json({ ok: false, error: errorText(error) });
 						}
@@ -204,17 +252,15 @@ export default defineFacet((host, self) => {
 							(action !== "take" && action !== "release")
 						)
 							return { kind: "error", status: 400 };
-						return withPaneLock(id, async () => {
-							try {
-								const pane = freshPane(await herdrSnapshot(5000), id, terminal);
-								if (!pane) return json({ ok: false, error: `stale pane: ${id}` });
+						try {
+							return await withCheckedPane(id, terminal, async (pane) => {
 								if (action === "take") return json({ ok: true, until: await takeControl(pane) });
 								await releaseControl(pane);
 								return json({ ok: true, until: 0 });
-							} catch (error) {
-								return json({ ok: false, error: errorText(error) });
-							}
-						});
+							});
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
+						}
 					},
 				},
 				// Resolve again under both locks. A delayed confirmation must never interrupt a later plugin job.
@@ -269,6 +315,7 @@ export default defineFacet((host, self) => {
 									runs: runs.map((run, index) => ({
 										id: run.id,
 										state: run.state,
+										uncollected: run.uncollected,
 										startedAt: run.startedAt,
 										finishedAt: run.finishedAt,
 										exitCode: run.exitCode,
@@ -353,6 +400,7 @@ export default defineFacet((host, self) => {
 									body.label,
 									body.cwd,
 									() => body.cwd ?? homedir(),
+									body.placement,
 								);
 								return json({ ok: true, pane: value.pane, ...(terminal ? { terminal } : {}) });
 							}

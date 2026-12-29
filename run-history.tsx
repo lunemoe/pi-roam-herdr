@@ -17,6 +17,7 @@ import { fileReferences } from "./output-path.ts";
 import { INTERRUPT_PATH, RUNS_PATH } from "./paths.ts";
 import { quoteText } from "./preferences.ts";
 import type { Quote } from "./quote-review.tsx";
+import { earlierRuns } from "./recheck.ts";
 import { useRunFilter } from "./run-filter.tsx";
 import s from "./run-history.module.css";
 import { runMessages } from "./run-messages.ts";
@@ -48,6 +49,7 @@ function readRuns(value: unknown): RunInfo[] {
 		seen.add(r.id);
 		runs.push({
 			id: r.id,
+			uncollected: r.uncollected === true,
 			command: r.command,
 			...(typeof r.conversation === "string" ? { conversation: r.conversation } : {}),
 			...(typeof r.cwd === "string" && r.cwd.startsWith("/") ? { cwd: r.cwd } : {}),
@@ -155,7 +157,7 @@ export function RunHistory({
 	// Terminal remounts on pane or terminal change. Only request command output while expanded.
 	// The shared snapshot already tells us when the latest run changes. Read a collapsed summary only on change.
 	const latestRun = pane.lastRun;
-	const revision = latestRun ? `${latestRun.id}-${latestRun.state}` : "";
+	const revision = latestRun ? `${latestRun.id}-${latestRun.state}-${!!latestRun.uncollected}` : "";
 	const { body, error, refresh } = usePoll(
 		`${address}&rev=${encodeURIComponent(revision)}${open ? "" : "&summary=1"}`,
 		open && (latestRun?.state === "running" || latestRun?.state === "pending") ? 1200 : 0,
@@ -185,7 +187,12 @@ export function RunHistory({
 			: filter.filtered;
 	const latest = ordered[0];
 	const stateLabel = (run: RunInfo) =>
-		run.state === "completed" && run.exitCode !== 0 ? ui("activityFailed") : t(run.state);
+		[
+			failedRun(run) ? ui("activityFailed") : t(run.state),
+			run.uncollected && (failedRun(run) || run.state === "interrupted") ? t("ready") : "",
+		]
+			.filter(Boolean)
+			.join(" · ");
 	const exitText = (run: RunInfo) => (run.exitCode === null ? "" : t("exit", run.exitCode));
 	return (
 		<section className={s.history} aria-label={t("title")}>
@@ -211,7 +218,7 @@ export function RunHistory({
 							<code className={s.command} title={latest.command}>
 								{latest.command.split("\n")[0]}
 							</code>
-							<span className={s.state} data-state={latest.state}>
+							<span className={s.state} data-state={failedRun(latest) ? "failed" : latest.state}>
 								{stateLabel(latest)}
 							</span>
 							<time className={s.time} dateTime={new Date(latest.startedAt).toISOString()}>
@@ -232,6 +239,7 @@ export function RunHistory({
 				<div className={s.list} id={listId}>
 					{ordered.map((run) => {
 						const spent = duration(run);
+						const earlier = earlierRuns(runs, run);
 						const failed = failedRun(run);
 						const refs = openFile
 							? fileReferences(run.output)
@@ -251,7 +259,7 @@ export function RunHistory({
 							>
 								<div className={s.head}>
 									<code className={s.command}>{run.command}</code>
-									<span className={s.state} data-state={run.state}>
+									<span className={s.state} data-state={failed ? "failed" : run.state}>
 										{stateLabel(run)}
 									</span>
 									<time className={s.time} dateTime={new Date(run.startedAt).toISOString()}>
@@ -289,6 +297,29 @@ export function RunHistory({
 											{ui("diagnose")}
 										</button>
 									)}
+									{quote && originSession && failed && run.cwd && (
+										<button
+											type="button"
+											className={s.quote}
+											onClick={() =>
+												quote(
+													[
+														t("recheckPrompt"),
+														run.uncollected ? t("collectFirst") : "",
+														quoteText(
+															pane.tokens?.pi_roam_shell ?? pane.pane_id,
+															run.id,
+															`cwd: ${run.cwd}\n$ ${run.command}\n[${stateLabel(run)} ${exitText(run)}]`,
+														),
+													]
+														.filter(Boolean)
+														.join("\n"),
+												)
+											}
+										>
+											{t("recheck")}
+										</button>
+									)}
 									{quote && (
 										<button
 											type="button"
@@ -302,6 +333,24 @@ export function RunHistory({
 										</button>
 									)}
 								</div>
+								{earlier.length > 0 && (
+									<details className={s.comparison}>
+										<summary>
+											{t("earlier")} · {earlier.length}
+										</summary>
+										{earlier.map((previous) => (
+											<div key={previous.id}>
+												<time dateTime={new Date(previous.startedAt).toISOString()}>
+													{new Date(previous.startedAt).toLocaleString()}
+												</time>
+												<code>{previous.id}</code>
+												<span className={s.exit} data-ok={previous.exitCode === 0}>
+													{exitText(previous)}
+												</span>
+											</div>
+										))}
+									</details>
+								)}
 								{run.state === "unknown" && <p className={s.skipped}>{t("unknownHint")}</p>}
 								{run.skipped > 0 && <p className={s.skipped}>{t("skipped", run.skipped)}</p>}
 								{run.output.trim() ? (

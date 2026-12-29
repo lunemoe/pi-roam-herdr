@@ -2,11 +2,12 @@ import { CodeSnippet } from "@earendil-works/elanor-react";
 import type { FacetSelf, JsonObject, JsonValue } from "@earendil-works/pi-roam/v1";
 import { OpenInFullIcon, SmartToyIcon, TerminalIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { type CardArgs, type ToolCard, toolCard, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
-import { refreshHerdr } from "./alerts.ts";
+import { refreshHerdr, useHerdrState } from "./alerts.ts";
 import { CALL_LINES, callLine, usedHerdr, usedHerdrTarget } from "./call-line.ts";
 import { HerdrPane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { runRoute } from "./navigation.ts";
+import { failedRun } from "./notify.ts";
 import s from "./tool-cards.module.css";
 import {
 	CAPTURE_TOOL,
@@ -60,8 +61,12 @@ function ShellLink({ call }: { call: LinkedCall }) {
 	const side = useSessionSide();
 	const { t } = useMessages(messages);
 	const target = subject(call);
+	const { body, error } = useHerdrState(!!side && target?.state === "timedOut");
 	if (!side || !target) return null;
 	const { runId, state, exitCode } = target;
+	const live =
+		!error && runId ? body?.snapshot.panes?.find((p) => p.terminal_id === target.terminal)?.lastRun : undefined;
+	const current = live && live.id === runId ? live : undefined;
 	const route = runId ? runRoute(target.terminal, runId) : target.terminal;
 	const label = state ? t(stateMessages[state]) : undefined;
 	return (
@@ -80,6 +85,8 @@ function ShellLink({ call }: { call: LinkedCall }) {
 				<span className={s.status} data-state={state}>
 					{label}
 					{exitCode !== undefined ? ` · ${exitCode}` : ""}
+					{current &&
+						` → ${t(stateMessages[failedRun(current) ? "failed" : current.state])}${current.exitCode === null ? "" : ` · ${current.exitCode}`}`}
 				</span>
 			) : (
 				<code>{target.pane}</code>

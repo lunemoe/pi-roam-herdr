@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { groupsOf, paneKey, paneRoute, selectPane } from "../navigation.ts";
+import { groupsOf, linkedPane, linkedPanes, paneKey, paneRoute, selectPane } from "../navigation.ts";
 
 import { quoteText, shortcuts } from "../preferences.ts";
 
@@ -51,4 +51,20 @@ it("fences output with literal backticks and keeps a title on one line", () => {
 		quoteText("build\nnow", "w1:p1", "```\ntest"),
 		"\nHerdr · build now (w1:p1)\n````text\n```\ntest\n````\n",
 	);
+});
+
+it("follows a linked terminal across moves but does not silently adopt a different agent or conversation", () => {
+	const link = { session: "owner", conversation: "1", terminal: "first", agent: "pi", name: "review", since: 1 };
+	const moved = { ...other, pane_id: "w2:p3", workspace_id: "w2" };
+	const agent = { pane_id: moved.pane_id, terminal_id: "first", agent: "pi", name: "review" };
+	const foreign = { ...mine, focused: true };
+	const here = { panes: [foreign, moved], agents: [agent], links: [link] };
+	assert.equal(linkedPane(here, link), moved);
+	assert.equal(selectPane(here, "owner", undefined, "1"), moved);
+	assert.deepEqual(linkedPanes(here, "owner", "2"), []);
+	assert.deepEqual(linkedPanes(here, "other", "1"), []);
+	assert.equal(linkedPane({ ...here, agents: [{ ...agent, name: "new" }] }, link), undefined);
+	assert.equal(linkedPane({ ...here, agents: [] }, link), undefined);
+	assert.equal(linkedPane({ ...here, panes: [{ ...moved, terminal_id: "replacement" }] }, link), undefined);
+	assert.equal(linkedPane(here, { ...link, agent: undefined, name: undefined }), undefined);
 });

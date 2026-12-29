@@ -7,8 +7,18 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { herdrPrefix } from "./herdr-cli.ts";
+import { withPaneLock } from "./pane-lock.ts";
 
 const BUSY_MS = 15_000;
+
+/** Another process held the lock past the bound; the guarded task never started. */
+export class LockTimeoutError extends Error {
+	readonly code = "lock_timeout";
+	constructor() {
+		super("herdr: timed out waiting for another shell operation");
+		this.name = "LockTimeoutError";
+	}
+}
 
 /** A private directory in tmpdir(), mode 0700, owned by us and never a symlink. */
 function privateDirectory(path: string): void {
@@ -60,7 +70,7 @@ async function withDatabaseLock<T>(session: string, task: () => Promise<T>): Pro
 				const busy =
 					code === 5 || code === 6 || /database is locked|SQLITE_BUSY/i.test(String((error as Error).message));
 				if (!busy) throw error;
-				if (Date.now() >= until) throw new Error("herdr: timed out waiting for another shell operation");
+				if (Date.now() >= until) throw new LockTimeoutError();
 				await delay(25 + Math.floor(Math.random() * 25));
 			}
 		}
@@ -83,7 +93,12 @@ export function withShellOpenLock<T>(session: string, task: () => Promise<T>): P
 	return withDatabaseLock(session, task);
 }
 
-/** Serialize admission of new agent input against the owner's per-run Ctrl+C check and delivery. */
+/** Shared by workers and owner routes, including per-run Ctrl+C. */
 export function withTerminalWriteLock<T>(terminal: string, task: () => Promise<T>): Promise<T> {
 	return withDatabaseLock(`terminal/${terminal}`, task);
+}
+
+/** Always acquire the process-local queue before the cross-process lock, including for a takeover. */
+export function withPaneWriteLock<T>(pane: string, terminal: string, task: () => Promise<T>): Promise<T> {
+	return withPaneLock(pane, () => withTerminalWriteLock(terminal, task));
 }

@@ -13,10 +13,12 @@ import { owner, person, type TestServer, testServer, thingsStore } from "@earend
 import {
 	ATTACH_PATH,
 	attachPath,
+	CONTROL_PATH,
 	CREATE_PATH,
 	FOCUS_PATH,
 	INPUT_PATH,
 	INTERRUPT_PATH,
+	LINK_PATH,
 	MANAGE_PATH,
 	PANE_PATH,
 	STATE_PATH,
@@ -140,6 +142,11 @@ const routes = [
 		body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", runId: "run-a1" }),
 	},
 	{ method: "GET", path: `${PANE_PATH}?pane=w1:p1` },
+	{
+		method: "POST",
+		path: CONTROL_PATH,
+		body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", action: "release" }),
+	},
 	{ method: "POST", path: INPUT_PATH, body: JSON.stringify({ pane: "w1:p1", terminal: "term_1", text: "x" }) },
 	{ method: "POST", path: CREATE_PATH, body: JSON.stringify({ kind: "workspace" }) },
 	{ method: "POST", path: FOCUS_PATH, body: JSON.stringify({ workspace: "w1" }) },
@@ -261,6 +268,7 @@ it("uses pane run for a line with Enter, and sends other text before ordered key
 	assert.deepEqual(await calls(), [
 		["api", "snapshot"],
 		["pane", "send-text", "w1:p1", "abc"],
+		["api", "snapshot"],
 		["pane", "send-keys", "w1:p1", "tab", "left", "enter"],
 	]);
 });
@@ -707,7 +715,7 @@ it("creates a named Pi session shell with both ownership tokens and validates th
 	assert.deepEqual(await response.json(), { ok: true, pane: "w2:p1" });
 	assert.deepEqual(await calls(), [
 		["api", "snapshot"],
-		["workspace", "create", "--cwd", "/tmp", "--label", "π build · sessio", "--no-focus"],
+		["workspace", "create", "--cwd", "/tmp", "--label", "π build · test", "--no-focus"],
 		[
 			"pane",
 			"report-metadata",
@@ -738,4 +746,66 @@ it("refuses input and split creation after the terminal behind the pane ID is re
 		assert.match(value.error ?? "", /stale/i);
 		assert.deepEqual(await calls(), [["api", "snapshot"]]);
 	}
+});
+
+it("links only an owner-confirmed terminal, can release it later and never closes it", async () => {
+	const post = (body: object, token = ownerToken) =>
+		call(LINK_PATH, { method: "POST", body: JSON.stringify(body) }, token);
+	const data = { session: "session:test", conversation: "1", terminal: "term_1" };
+	const body = { action: "link", ...data, pane: "w1:p1" };
+	assert.equal((await post(body, otherToken)).status, 403);
+	assert.equal((await post(body, "")).status, 401);
+	assert.deepEqual(await calls(), []);
+	const snapshot = async () => (await (await call(STATE_PATH, {}, ownerToken)).json()).snapshot;
+	assert.equal((await (await post({ ...body, terminal: "wrong" })).json()).ok, false);
+	assert.equal((await (await post(body)).json()).ok, true);
+	const links = (await snapshot()).links;
+	const current = links.find((link: { terminal: string }) => link.terminal === data.terminal);
+	assert.equal(current?.session, data.session);
+	assert.equal(current?.conversation, "1");
+	assert.ok(!current.prompt);
+	assert.ok(current.since > 0);
+	const release = { ...data, action: "unlink", since: current.since };
+	await post({ ...release, since: current.since - 1 });
+	assert.deepEqual((await snapshot()).links, links);
+	assert.equal((await (await post(release)).json()).ok, true);
+	assert.deepEqual((await snapshot()).links, []);
+	assert.ok((await calls()).every((args) => args[0] === "api" && args[1] === "snapshot"));
+});
+
+it("adds a session shell as a background tab only while its selected terminal still matches", async () => {
+	const create = async (terminal: string) =>
+		(
+			await call(
+				CREATE_PATH,
+				{
+					method: "POST",
+					body: JSON.stringify({
+						kind: "shell",
+						session: "session:test",
+						label: "checks",
+						cwd: "/tmp",
+						placement: { workspace: "w1", pane: "w1:p1", terminal },
+					}),
+				},
+				ownerToken,
+			)
+		).json();
+	assert.equal((await create("replaced")).ok, false);
+	assert.deepEqual(await calls(), [["api", "snapshot"]]);
+	assert.deepEqual(await create("term_1"), { ok: true, pane: "w1:p3" });
+	const log = await calls();
+	assert.deepEqual(log[2], [
+		"tab",
+		"create",
+		"--workspace",
+		"w1",
+		"--cwd",
+		"/tmp",
+		"--label",
+		"π checks · test",
+		"--no-focus",
+	]);
+	assert.equal(log[3]?.[2], "w1:p3");
+	assert.ok(log[3]?.includes("pi_roam_shell=checks"));
 });

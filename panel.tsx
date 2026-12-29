@@ -23,8 +23,10 @@ import { FileLinks } from "@earendil-works/pi-roam/v1/web/files";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useHerdrState } from "./alerts.ts";
+import { CoreView } from "./core-view.tsx";
 import { Diagnostics } from "./diagnostics.tsx";
 import { IconButton } from "./icon-button.tsx";
+import { LinkAction, LinkedTerminals } from "./link-view.tsx";
 import { messages } from "./messages.ts";
 import {
 	belongs,
@@ -41,6 +43,7 @@ import s from "./panel.module.css";
 import { CONTROL_PATH, CREATE_PATH, FOCUS_PATH, MANAGE_PATH } from "./paths.ts";
 import { HerdrMark, paneCommands, useReturnToChat, useTabLabel } from "./pi-chat.tsx";
 import { useHerdrFiles } from "./pi-files.tsx";
+import { placementMessages } from "./placement-messages.ts";
 import { shortcuts, useAppearance, useFavorites } from "./preferences.ts";
 import { ProjectPanes } from "./project-panes.tsx";
 import { useQuoteReview } from "./quote-review.tsx";
@@ -102,7 +105,7 @@ function Panel({ session, conversation, route }: Props) {
 	const { body, error, refresh } = useHerdrState(visible);
 	const snapshot: HerdrSnapshot = body?.snapshot ?? {};
 	const target = parseRunRoute(route.value);
-	const selected = selectPane(snapshot, session, target.terminal);
+	const selected = selectPane(snapshot, session, target.terminal, conversation);
 	const key = selected && paneKey(selected);
 	const { pins, recent, toggle: pin } = useFavorites(session, key);
 	const pinKeys = pins.map((p) => p.pane);
@@ -327,6 +330,8 @@ function Panel({ session, conversation, route }: Props) {
 			{...{ snapshot, session, selected, pick, pins: pinKeys, agent, setAgent }}
 			project={
 				<>
+					<LinkedTerminals {...{ snapshot, session, conversation }} open={pick} />
+					<CoreView state={body?.core} />
 					<SessionJobs
 						{...{ snapshot, session, selected, monitor: monitored, open: pick }}
 						watch={(p) => {
@@ -684,6 +689,14 @@ function Panel({ session, conversation, route }: Props) {
 					) : (
 						selected && (
 							<PaneActions
+								linkAction={
+									<LinkAction
+										key={`${session}/${conversation}/${key}`}
+										{...{ snapshot, session, conversation, dismiss }}
+										pane={selected}
+										disabled={unavailable}
+									/>
+								}
 								key={key}
 								pane={selected}
 								diagnostics={() => setMenu("diagnostics")}
@@ -992,6 +1005,8 @@ function Create({
 }) {
 	const { t } = useMessages(messages);
 	const [kind, setKind] = useState<"tab" | "workspace" | "shell" | undefined>(initialShell ? "shell" : undefined);
+	const { t: placementText } = useMessages(placementMessages);
+	const [inWorkspace, setInWorkspace] = useState(false);
 	const nameRef = useRef<HTMLInputElement>(null);
 	useLayoutEffect(() => {
 		if (kind) nameRef.current?.focus();
@@ -1015,6 +1030,15 @@ function Create({
 						submit({
 							kind,
 							...(kind === "shell" ? { session } : {}),
+							...(kind === "shell" && inWorkspace && pane?.terminal_id
+								? {
+										placement: {
+											pane: pane.pane_id,
+											terminal: pane.terminal_id,
+											workspace: pane.workspace_id,
+										},
+									}
+								: {}),
 							...(kind === "tab" ? { workspace: pane?.workspace_id } : {}),
 							label: name.trim() || undefined,
 							cwd: cwd.trim() || undefined,
@@ -1032,6 +1056,18 @@ function Create({
 						value={name}
 						onChange={(e) => setName(e.target.value)}
 					/>
+					{kind === "shell" && pane?.terminal_id && (
+						<label className={s.placement}>
+							<input
+								type="checkbox"
+								checked={inWorkspace}
+								onChange={(event) => setInWorkspace(event.target.checked)}
+							/>
+							<span>
+								{placementText("inWorkspace")} · {pane.workspace_id}
+							</span>
+						</label>
+					)}
 					{matching.length > 0 && (
 						<output className={s.shellWarn}>
 							{t("shellTaken")} {existing && locationOf(existing)}

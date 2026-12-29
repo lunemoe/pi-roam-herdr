@@ -7,7 +7,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { ensureShellDirectory, interruptibleRun, latestRunSummary, recentRuns, runCommand } from "../runner.ts";
+import {
+	ensureShellDirectory,
+	interruptibleRun,
+	latestRunSummary,
+	pendingResult,
+	recentRuns,
+	runCommand,
+	shellKey,
+} from "../runner.ts";
 import type { HerdrPane } from "../types.ts";
 
 /** A unique fake Herdr pane identity for local shell state (never a real pane). */
@@ -146,16 +154,28 @@ it("rejects concurrent writes and waits for actual completion after a timeout", 
 });
 
 it("reports a running job as running, a finished uncollected job as ready, then history completed", async (t) => {
-	const { run, pane } = await shell(t, { pane: true });
+	const { run, pane, root } = await shell(t, { pane: true });
 	assert.ok(pane);
-	const partial = await run("echo done-waiting; sleep 0.45", 120);
+	const gate = join(root, "finish");
+	const partial = await run(
+		`echo done-waiting; while [ ! -e '${gate.replaceAll("'", "'\\''")}' ]; do sleep 0.03; done`,
+		120,
+	);
 	assert.equal(partial.timedOut, true);
-	const live = await latestRunSummary(pane);
+	let live = await latestRunSummary(pane);
+	for (let i = 0; i < 100 && live?.state === "pending"; i++) {
+		await delay(30);
+		live = await latestRunSummary(pane);
+	}
+	await writeFile(gate, "");
 	assert.equal(live?.id, partial.runId);
 	assert.equal(live?.state, "running");
 	assert.equal(live?.exitCode, null);
-	await delay(550);
-	const ready = await latestRunSummary(pane);
+	let ready = await latestRunSummary(pane);
+	for (let i = 0; i < 100 && ready?.state !== "ready"; i++) {
+		await delay(30);
+		ready = await latestRunSummary(pane);
+	}
 	assert.equal(ready?.id, partial.runId);
 	assert.equal(ready?.state, "ready");
 	assert.equal(ready?.exitCode, 0);
@@ -334,4 +354,81 @@ it("counts appended Unicode prefixes across multiple waits without cutting multi
 	assert.equal(done.exitCode, 0);
 	assert.equal(done.skipped + done.output.length, 720003);
 	assert.ok(done.output.endsWith("π🧪end") && done.output.isWellFormed() && !done.output.includes("�"));
+});
+
+it("keeps a failed result for A and never lets A collect B's later result", async (t) => {
+	const { pane, root, submit } = await shell(t, { pane: true });
+	assert.ok(pane);
+	const execute = (command: string | undefined, conversation: string, id?: string, timeout = 2000) =>
+		runCommand(root, command, timeout, submit, undefined, conversation, id);
+	const a = await execute("echo A; sleep 0.18; false", "1", undefined, 10);
+	assert.equal(a.timedOut, true);
+	await delay(350);
+	const summary = await latestRunSummary(pane);
+	assert.equal(summary?.conversation, "1");
+	assert.equal(summary?.uncollected, true);
+	assert.equal(summary?.exitCode, 1);
+	await assert.rejects(execute("echo unexpected", "2"), /uncollected/);
+	await assert.rejects(execute(undefined, "2"), /another conversation/);
+	assert.equal(await pendingResult(shellKey(pane), a.runId, "1"), "finished with exit code 1");
+	assert.equal(await pendingResult(shellKey(pane), a.runId, "2"), undefined);
+	const result = await execute(undefined, "1", a.runId);
+	assert.equal(result.output, "A\n");
+	assert.equal(result.exitCode, 1);
+	assert.equal(await pendingResult(shellKey(pane), a.runId, "1"), undefined);
+	const b = await execute("echo B; sleep 0.18", "2", undefined, 10);
+	await assert.rejects(execute(undefined, "1", a.runId), /matching/);
+	await assert.rejects(execute(undefined, "1"), /another conversation/);
+	assert.equal((await execute(undefined, "2", b.runId)).output, "B\n");
+	await assert.rejects(execute(undefined, "2", b.runId), /matching/);
+});
+
+it("protects pending results even with history disabled and permits intentional takeover by id", async (t) => {
+	const old = process.env.PI_HERDR_HISTORY;
+	t.after(() => {
+		if (old === undefined) delete process.env.PI_HERDR_HISTORY;
+		else process.env.PI_HERDR_HISTORY = old;
+	});
+	process.env.PI_HERDR_HISTORY = "0";
+	const { pane, root, submit } = await shell(t, { pane: true });
+	assert.ok(pane);
+	const first = await runCommand(root, "echo sensitive; sleep 0.15", 10, submit, undefined, "1");
+	await delay(300);
+	await assert.rejects(runCommand(root, "echo next", 500, submit, undefined, "2"), /uncollected/);
+	assert.equal((await recentRuns(pane))[0]?.uncollected, true);
+	const result = await runCommand(root, undefined, 1000, submit, undefined, "2", first.runId);
+	assert.equal(result.output, "sensitive\n");
+	assert.deepEqual(await recentRuns(pane), []);
+});
+
+it("delivers a finished run to only one of two workers racing to collect it after a reload", async (t) => {
+	const { root, submit } = await shell(t);
+	const first = await runCommand(root, "sleep 0.15; echo only-once", 5, submit, undefined, "1");
+	assert.equal(first.timedOut, true);
+	const collect = async () => {
+		const child = spawn(process.execPath, [
+			"--input-type=module",
+			"--eval",
+			`
+ import {runCommand} from './runner.ts';
+ try{
+ const result=await runCommand(process.argv[1],undefined,3000,async()=>{throw Error('unexpected input')},undefined,'1',process.argv[2]);
+ console.log(result.output.trim());
+ }catch(e){if(!e.message.includes('matching')) throw e;console.log('already collected')}
+ `,
+			root,
+			first.runId,
+		]);
+		let value = "";
+		let error = "";
+		child.stdout.on("data", (data) => {
+			value += data;
+		});
+		child.stderr.on("data", (data) => {
+			error += data;
+		});
+		assert.equal((await once(child, "close"))[0], 0, error);
+		return value.trim();
+	};
+	assert.deepEqual((await Promise.all([collect(), collect()])).sort(), ["already collected", "only-once"]);
 });

@@ -1,8 +1,8 @@
 // The agents' Herdr tools, behind code mode in the namespace `zero__herdr__tools`.
 //
 // Two halves. The session's own persistent shells: Herdr panes this plugin opens and tags with the session's id and
-// the shell's name (`open`, `run`, `send`, `read`, `capture`, `list`, `close`). And the Herdr session as it is: every
-// workspace, pane and agent in it (`tree`, `peek`, `prompt`, `wait`, `focus`).
+// the shell's name (`open`, `run`, `send`, `read`, `capture`, `list`, `close`). And the visible subset of Herdr
+// workspaces, panes and agents (`tree`, `peek`, `prompt`, `wait`, `focus`).
 //
 // A shell is addressed by its name, never by a Herdr pane id the model made up: every call lists the Herdr panes and
 // takes the one whose tokens carry this session's id and that name. A pane moved in Herdr gets a new id; the name
@@ -26,9 +26,10 @@ import {
 	str,
 	unsafe,
 } from "@earendil-works/pi-roam/v1";
+import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harness";
 import type { ConversationId, ToolOutcome } from "@earendil-works/pi-roam/v1/worker";
-import type { CodeModeTool, HarnessTool } from "@earendil-works/pi-roam/v1/worker/harness";
+import type { CodeModeTool, HarnessTool, Holding } from "@earendil-works/pi-roam/v1/worker/harness";
 import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { herdrDetails, herdrTarget, usedHerdr, usedHerdrTarget } from "./call-line.ts";
 import { HerdrToolsKind } from "./contract.ts";
@@ -36,7 +37,15 @@ import { assertAgentWrite, controlUntil, releaseControl } from "./control.ts";
 import { errorText, herdr, herdrSnapshot, sharedSnapshot, shellNameOf, shellsOf, TOKEN_SHELL } from "./herdr-cli.ts";
 import { freshPane } from "./identity.ts";
 import { openShell } from "./open-shell.ts";
-import { PANE_ID, sendPaneInput, serialByKey, validAgent, WORKSPACE_ID } from "./pane-input.ts";
+import {
+	launchAgentPrompt,
+	PANE_ID,
+	sendPaneInput,
+	serialByKey,
+	validAgent,
+	WORKSPACE_ID,
+	withAgentLock,
+} from "./pane-input.ts";
 import {
 	ensureShellDirectory,
 	latestRunSummary,
@@ -46,11 +55,13 @@ import {
 	shellKey,
 	shellStateDirectory,
 } from "./runner.ts";
+import { scopedSnapshot } from "./scope.ts";
 import { checkedShellName, deltaSince, runSummary, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 /** Where a conversation works now (OpenHarness.location); none when it works nowhere. */
 export type LocationOf = (conversation: ConversationId, context: Context) => Promise<Location | undefined>;
+export type LocalMachineOf = (location: Location, context: Context) => Promise<boolean>;
 
 import type { wakeTask } from "./wake.ts";
 
@@ -95,8 +106,25 @@ const readSerial = serialByKey();
 function isDirectory(path: string) {
 	return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 }
-/** `cwd` as a folder on this device: relative to where the conversation works, or full; never from `~`. */
-function resolveCwd(location: Location | undefined, cwd: string | undefined): string {
+// Machine grants may live under an interface slot. A kind's installed part need not have been given this device.
+export function hasLocalWork(holding: Pick<Holding, "things"> | null | undefined, machine: string): boolean {
+	if (!holding) return false;
+	for (const entries of holding.things.values()) {
+		for (const { thing, kind, granted, ref } of entries) {
+			if (thing !== machine || kind !== ThisDevice.name || !granted.has("work")) continue;
+			if (ref.state.value.kind === "live" && ref.granted.has("work")) return true;
+		}
+	}
+	return false;
+}
+
+/** `cwd` as a folder on this device. Never map another machine's relative/default folder onto this device. */
+async function resolveCwd(
+	location: Location | undefined,
+	cwd: string | undefined,
+	localOf: LocalMachineOf | undefined,
+	context: Context,
+): Promise<string> {
 	if (cwd !== undefined && cwd !== "") {
 		if (cwd.startsWith("~")) fail("`cwd` from a home folder (~) is not known here: give it relative or full");
 		if (isAbsolute(cwd)) {
@@ -105,11 +133,23 @@ function resolveCwd(location: Location | undefined, cwd: string | undefined): st
 		}
 		if (location === undefined)
 			fail("this conversation works in no folder, so a relative `cwd` has nothing to be relative to");
+		if (localOf === undefined || !(await localOf(location, context)))
+			fail("this conversation works on another machine; a relative `cwd` cannot be opened in a local shell");
 		const full = resolve(location.folder, cwd);
 		if (!isDirectory(full)) fail(`the folder ${full} does not exist on this device`);
 		return full;
 	}
-	if (location !== undefined && isDirectory(location.folder)) return location.folder;
+	if (location !== undefined) {
+		if (localOf === undefined) fail("cannot verify that this conversation's machine is this device");
+		let local = false;
+		try {
+			local = await localOf(location, context);
+		} catch (error) {
+			fail(`cannot verify that this conversation's machine is this device: ${errorText(error)}`);
+		}
+		if (!local) fail("this conversation works on another machine; give an absolute local `cwd` to open a shell");
+		if (isDirectory(location.folder)) return location.folder;
+	}
 	return homedir();
 }
 
@@ -179,26 +219,31 @@ async function foregroundOf(paneId: string): Promise<{ readonly busy: boolean; r
 	}
 }
 
-/** The twelve tools for session `session`'s agents; `locationOf` places a new shell. */
-export function herdrTools(session: string, locationOf: LocationOf, completion?: Completion): readonly CodeModeTool[] {
+/** The twelve tools for session `session`'s agents; `locationOf` places a shell, `localOf` checks machine identity. */
+export function herdrTools(
+	session: string,
+	locationOf: LocationOf,
+	completion?: Completion,
+	localOf?: LocalMachineOf,
+): readonly CodeModeTool[] {
 	return [
-		openTool(session, locationOf),
+		openTool(session, locationOf, localOf),
 		runTool(session, completion),
 		sendTool(session),
 		readTool(session),
 		captureTool(session),
 		listTool(session),
 		closeTool(session),
-		treeTool(),
-		peekTool(),
-		promptTool(),
-		waitTool(),
-		focusTool(),
+		treeTool(session),
+		peekTool(session),
+		promptTool(session),
+		waitTool(session),
+		focusTool(session),
 	] as unknown as readonly CodeModeTool[];
 }
 
 /** `open`: a new persistent shell in a Herdr workspace of its own, tagged with this session's id. */
-function openTool(session: string, locationOf: LocationOf): HarnessTool {
+function openTool(session: string, locationOf: LocationOf, localOf?: LocalMachineOf): HarnessTool {
 	return defineTool({
 		name: TOOL("open"),
 		subject: herdrSubject,
@@ -225,7 +270,7 @@ function openTool(session: string, locationOf: LocationOf): HarnessTool {
 		structuredOutputSchema: ANSWER_SCHEMA,
 		execute: async ({ name, cwd }, api, context) => {
 			const { value, terminal } = await openShell(session, name, cwd, async () =>
-				resolveCwd(await locationOf(api.conversationId, context), cwd),
+				resolveCwd(await locationOf(api.conversationId, context), cwd, localOf, context),
 			);
 			return answer(
 				value,
@@ -251,13 +296,20 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 			"the terminal, use send instead. Refused while another program is in front of the shell. " +
 			"For a read-only check, supply preview with a run ID from list({recent:true}) instead of command or timeout. " +
 			"This answers {shell,runId,state,command,cwd?,startedAt,finishedAt?,exitCode,output,skipped} with the latest 12,000 bytes of output. " +
-			"It never starts, waits for, or collects a job.",
+			"A preview never collects a job. After a timeout, pass collect:runId to wait for that exact result. " +
+			"Collect before submitting a new command. Without an ID only the originating conversation can collect.",
 		parameters: obj({
 			shell: described(str({ min: 1, max: 32 }), "The shell's name (from open or list)."),
 			wake: opt(
 				described(
 					bool(),
-					"Opt in with a new command. On timeout, wake this conversation once when the job ends, up to 24 hours. Collecting or replacing it cancels the watch.",
+					"Opt in with a new command. On timeout, wake this conversation once when the job ends, up to 24 hours. Collecting it cancels the watch.",
+				),
+			),
+			collect: opt(
+				described(
+					str({ max: 68, pattern: "^run-[a-zA-Z0-9]+$" }),
+					"Wait for and collect this exact pending run ID. Verify the ID before taking over another conversation’s result.",
 				),
 			),
 			preview: opt(
@@ -269,7 +321,7 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 			command: opt(
 				described(
 					str({ min: 1, max: 32 * 1024 }),
-					"A Bash, zsh or sh script. Omit after timeout to collect the pending result without running it again.",
+					"A Bash, zsh or sh script. After timeout, use collect with the returned run ID.",
 				),
 			),
 			timeout: opt(
@@ -277,7 +329,9 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 			),
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
-		execute: async ({ shell, command, timeout, preview, wake }, api, context) => {
+		execute: async ({ shell, command, timeout, preview, wake, collect }, api, context) => {
+			if (collect !== undefined && (command !== undefined || preview !== undefined || wake))
+				fail("collect cannot be combined with command, preview or wake");
 			if (wake && (!command || preview !== undefined || !completion))
 				fail("wake requires a new local command and an available completion watcher");
 			const { pane } = await resolveShell(session, shell);
@@ -323,13 +377,14 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 				await shellDirectory(pane),
 				command,
 				(timeout ?? 60) * 1000,
-				// A takeover that lands after `pending` was written surfaces here as ControlError; runner.ts releases it.
-				(line) => sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }, terminal),
+				// Bind the submission to this session even if another client has replaced the ownership tags.
+				(line) => sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }, terminal, { session, shell }),
 				async () =>
 					(await sharedSnapshot(5000).catch(() => ({ panes: [pane] }))).panes?.some((p) =>
 						terminal ? p.terminal_id === terminal : p.pane_id === pane.pane_id,
 					) === true,
 				conversationKey(api.conversationId),
+				collect,
 			);
 			let watching = false;
 			if (wake && result.timedOut && completion) {
@@ -356,7 +411,7 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 			const head = result.exited
 				? "The shell exited before reporting an exit code"
 				: result.timedOut
-					? "Timed out. Omit command to collect the result"
+					? `Timed out. Collect with run({shell:"${shell}", collect:"${result.runId}"})`
 					: result.interrupted
 						? result.exitCode === null
 							? "Interrupted without an exit code"
@@ -398,8 +453,7 @@ function sendTool(session: string): HarnessTool {
 			if ((text === undefined || text === "") && (keys === undefined || keys.length === 0))
 				fail("give `text` or `keys` to send");
 			const { pane } = await resolveShell(session, shell);
-			await agentWrite(pane, "send");
-			await sendPaneInput({ pane: pane.pane_id, text, keys }, pane.terminal_id);
+			await sendPaneInput({ pane: pane.pane_id, text, keys }, pane.terminal_id, { session, shell });
 			await new Promise((done) => setTimeout(done, waitMs ?? 300));
 			const screen = stripAnsi(
 				(await herdr(["pane", "read", pane.pane_id, "--source", "recent-unwrapped", "--lines", "60"])) as string,
@@ -550,44 +604,53 @@ function closeTool(session: string): HarnessTool {
 		structuredOutputSchema: ANSWER_SCHEMA,
 		execute: async ({ shell }) => {
 			const { pane } = await resolveShell(session, shell);
-			if (!freshPane(await herdrSnapshot(5000), pane.pane_id, pane.terminal_id ?? ""))
-				fail(`stale pane: ${pane.pane_id}`);
-			await agentWrite(pane, "close");
-			await herdr(["pane", "close", pane.pane_id]);
-			await releaseControl(pane).catch(() => {});
-			await rm(shellStateDirectory(pane), { recursive: true, force: true });
+			await withAgentLock(
+				{ pane: pane.pane_id, terminal: pane.terminal_id },
+				"close",
+				{ session, shell },
+				async () => {
+					await herdr(["pane", "close", pane.pane_id]);
+					await releaseControl(pane).catch(() => {});
+					await rm(shellStateDirectory(pane), { recursive: true, force: true });
+				},
+			);
 			return answer({ closed: shell, pane: pane.pane_id }, `Closed shell "${shell}" (Herdr pane ${pane.pane_id}).`);
 		},
 	});
 }
 
-/** `tree`: every Herdr workspace, tab, pane and agent. */
-function treeTool(): HarnessTool {
+/** `tree`: visible Herdr workspaces, tabs, panes and agents. */
+function treeTool(session: string): HarnessTool {
 	return defineTool({
 		name: TOOL("tree"),
 		description:
-			"List the whole Herdr session as it is now: every workspace, tab, pane and recognized agent, with folders, " +
+			"List the Herdr panes visible to this conversation: workspaces, tabs, panes and recognized agents, with folders, " +
 			"titles, agent kinds and states (idle, working, blocked, done, unknown), and which pane is focused. " +
 			"Answers { version, focused, workspaces, tabs, panes, agents }. Panes tagged piSession/piShell are this " +
 			"plugin's persistent shells.",
 		parameters: obj({}),
 		structuredOutputSchema: ANSWER_SCHEMA,
 		replay: "safe",
-		execute: async () => {
-			const snapshot = await sharedSnapshot(15000);
+		execute: async (_args, api) => {
+			const snapshot = await scopedSnapshot(
+				await sharedSnapshot(15000),
+				session,
+				typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "",
+				"tree",
+			);
 			return answer(treeRows(snapshot), treeText(snapshot), { kind: "tree" });
 		},
 	});
 }
 
 /** `peek`: read another pane's or agent's screen text (read-only). */
-function peekTool(): HarnessTool {
+function peekTool(session: string): HarnessTool {
 	return defineTool({
 		name: TOOL("peek"),
 		subject: herdrSubject,
 		description:
-			"Read what another pane or agent shows in Herdr, read-only: { target, text }. `target` is an agent's name " +
-			"or pane id (from tree) for an agent, or a pane id for any pane. Answers the last `lines` lines (default " +
+			"Read what another pane or agent visible in this conversation's scope shows in Herdr, read-only: { target, text }. " +
+			"`target` is an agent's name or pane id (from tree) for an agent, or a pane id for any pane. Answers the last `lines` lines (default " +
 			"80) of its screen.",
 		parameters: obj({
 			target: described(str({ min: 1, max: 128 }), "An agent name or pane id (from tree)."),
@@ -596,10 +659,15 @@ function peekTool(): HarnessTool {
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
 		replay: "safe",
-		execute: async ({ target, lines, source }) => {
+		execute: async ({ target, lines, source }, api) => {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
 			const from = source ?? "recent";
-			const snapshot = await sharedSnapshot(15000);
+			const snapshot = await scopedSnapshot(
+				await sharedSnapshot(15000),
+				session,
+				typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "",
+				"peek",
+			);
 			const pane = uniqueAgent(snapshot, target);
 			const text = stripAnsi(
 				(await herdr(["pane", "read", pane.pane_id, "--source", from, "--lines", String(lines ?? 80)])) as string,
@@ -610,7 +678,7 @@ function peekTool(): HarnessTool {
 }
 
 /** `prompt`: submit a prompt to an agent in a Herdr pane, optionally waiting for its state. */
-function promptTool(): HarnessTool {
+function promptTool(session: string): HarnessTool {
 	return defineTool({
 		name: TOOL("prompt"),
 		subject: herdrSubject,
@@ -619,7 +687,7 @@ function promptTool(): HarnessTool {
 			"its pane id from tree (or its unique live name). With wait: true it waits for the first matching state " +
 			"after submission (idle, done or blocked by default; `until` names one), up to timeout seconds. Refused " +
 			"with agent_blocked while the agent is already blocked: read its screen with peek first. Waiting does not " +
-			"prove background work finished. Answers { target, result }.",
+			"prove background work finished. The target must be visible in this conversation's current scope. Answers { target, result }.",
 		parameters: obj({
 			target: described(str({ min: 1, max: 128 }), "The agent's live name or pane id (from tree)."),
 			text: described(str({ min: 1, max: 64 * 1024 }), "The prompt to submit."),
@@ -630,31 +698,53 @@ function promptTool(): HarnessTool {
 			timeout: opt(described(int({ min: 1, max: 600 }), "Seconds to wait when waiting (default 60).")),
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
-		execute: async ({ target, text, wait, until, timeout }) => {
+		execute: async ({ target, text, wait, until, timeout }, api) => {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
+			const conversation = typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "";
+			// Resolve against all visible names first. A read-only namesake must not redirect a prompt.
+			const initial = await scopedSnapshot(await herdrSnapshot(), session, conversation, "tree");
+			const pane = uniqueAgent(initial, target);
 			const waiting = wait === true || until !== undefined;
-			const pane = uniqueAgent(await herdrSnapshot(), target);
-			await agentWrite(pane, "prompt");
-			const args = ["agent", "prompt", pane.pane_id, text];
-			if (waiting) args.push("--wait");
-			if (until !== undefined) args.push("--until", until);
 			const ms = (timeout ?? 60) * 1000;
-			if (waiting) args.push("--timeout", String(ms));
-			const result = await herdr(args, { timeoutMs: waiting ? ms + 10_000 : 20_000 });
+			const started = await withAgentLock(
+				{ pane: pane.pane_id, terminal: pane.terminal_id },
+				"prompt",
+				undefined,
+				async () => {
+					const fresh = await scopedSnapshot(
+						await herdrSnapshot(),
+						session,
+						conversation,
+						"prompt",
+						pane.terminal_id,
+					);
+					const same = freshPane(fresh, pane.pane_id, pane.terminal_id ?? "");
+					if (!same || uniqueAgent(fresh, target).terminal_id !== pane.terminal_id)
+						fail(`stale pane or prompt permission unavailable: ${pane.pane_id}`);
+					await agentWrite(same, "prompt");
+					const args = ["agent", "prompt", same.pane_id, text];
+					if (waiting) args.push("--wait");
+					if (until !== undefined) args.push("--until", until);
+					if (waiting) args.push("--timeout", String(ms));
+					// Start the single native command under the lock, then await its submission/state wait outside it.
+					return { pane: same, pending: launchAgentPrompt(args, waiting ? ms + 10_000 : 20_000) };
+				},
+			);
+			const result = await started.pending;
 			const value =
 				typeof result === "object" && result !== null ? (result as JsonObject) : { value: result as JsonObject };
-			return answer({ target, result: value }, JSON.stringify(value), herdrTarget(pane, target));
+			return answer({ target, result: value }, JSON.stringify(value), herdrTarget(started.pane, target));
 		},
 	});
 }
 
 /** `wait`: wait until an agent in a Herdr pane reaches one of the states. */
-function waitTool(): HarnessTool {
+function waitTool(session: string): HarnessTool {
 	return defineTool({
 		name: TOOL("wait"),
 		subject: herdrSubject,
 		description:
-			"Wait until an agent in a Herdr pane reaches a state. `target` is its pane id (from tree) or unique live name. " +
+			"Wait until an agent visible in this conversation's scope reaches a state. `target` is its pane id (from tree) or unique live name. " +
 			"Without until it matches idle, done or blocked. Answers the wait's result.",
 		parameters: obj({
 			target: described(str({ min: 1, max: 128 }), "The agent's live name or pane id (from tree)."),
@@ -663,10 +753,16 @@ function waitTool(): HarnessTool {
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
 		replay: "safe",
-		execute: async ({ target, until, timeout }) => {
+		execute: async ({ target, until, timeout }, api) => {
 			if (!validAgent(target)) fail("invalid agent name or pane id");
 			const ms = (timeout ?? 120) * 1000;
-			const pane = uniqueAgent(await herdrSnapshot(), target);
+			const snapshot = await scopedSnapshot(
+				await herdrSnapshot(),
+				session,
+				typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "",
+				"wait",
+			);
+			const pane = uniqueAgent(snapshot, target);
 			const args = ["agent", "wait", pane.pane_id];
 			if (until !== undefined) args.push("--until", until);
 			args.push("--timeout", String(ms));
@@ -679,31 +775,41 @@ function waitTool(): HarnessTool {
 }
 
 /** `focus`: focus a workspace or agent in Herdr (where the person's Herdr client looks). */
-function focusTool(): HarnessTool {
+function focusTool(session: string): HarnessTool {
 	return defineTool({
 		name: TOOL("focus"),
 		subject: herdrSubject,
 		description:
-			"Focus a workspace or an agent in Herdr, so a person looking at Herdr sees it: { workspace } (an id from " +
+			"Focus a workspace or an agent visible in this conversation's scope in Herdr, so a person looking at Herdr sees it: { workspace } (an id from " +
 			"tree) or { agent } (a live agent name or pane id). Answers { focused }.",
 		parameters: obj({
 			workspace: opt(described(str({ min: 1, max: 64 }), "A workspace id (from tree), e.g. w1.")),
 			agent: opt(described(str({ min: 1, max: 128 }), "An agent's live name or pane id (from tree).")),
 		}),
 		structuredOutputSchema: ANSWER_SCHEMA,
-		execute: async ({ workspace, agent }) => {
+		execute: async ({ workspace, agent }, api) => {
 			if ((workspace === undefined || workspace === "") && (agent === undefined || agent === ""))
 				fail("give `workspace` or `agent` to focus");
 			if (agent !== undefined && agent !== "") {
 				if (!validAgent(agent)) fail("invalid target");
-				const snapshot = await herdrSnapshot();
+				const snapshot = await scopedSnapshot(
+					await herdrSnapshot(),
+					session,
+					typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "",
+					"focus",
+				);
 				const pane = uniqueAgent(snapshot, agent);
 				await herdr(["agent", "focus", pane.pane_id]);
 				return answer({ focused: { agent } }, `Focused agent ${agent} in Herdr.`, herdrTarget(pane, agent));
 			}
 			const id = workspace ?? "";
 			if (!WORKSPACE_ID.test(id)) fail("invalid workspace");
-			const snapshot = await herdrSnapshot();
+			const snapshot = await scopedSnapshot(
+				await herdrSnapshot(),
+				session,
+				typeof api.conversationId === "number" ? conversationKey(api.conversationId) : "",
+				"focus",
+			);
 			if (!snapshot.workspaces?.some((w) => w.workspace_id === id)) fail(`no live workspace ${id}`);
 			const focused = snapshot.panes?.find((p) => p.workspace_id === id);
 			await herdr(["workspace", "focus", id]);

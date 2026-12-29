@@ -4,6 +4,8 @@ import { herdrPlugin } from "./plugin.ts";
 
 /** `GET`: the Herdr session snapshot (workspaces, tabs, panes, agents), read-only. */
 export const STATE_PATH = herdrPlugin.route("state");
+/** Owner-only association of a live terminal with a specific conversation. */
+export const LINK_PATH = herdrPlugin.route("link");
 
 /** `GET ?pane=<pane id>&lines=<n>&source=visible|recent&format=text|ansi`: a pane's screen text, read-only. */
 export const PANE_PATH = herdrPlugin.route("pane");

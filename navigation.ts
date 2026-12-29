@@ -1,5 +1,5 @@
 import type { RouteShape } from "@earendil-works/pi-roam/v1/web";
-import type { HerdrPane, HerdrSnapshot } from "./types.ts";
+import type { HerdrPane, HerdrSnapshot, TerminalLink } from "./types.ts";
 
 // A terminal ID survives a move to another workspace. Only current pane IDs go to Herdr.
 export const paneKey = (pane: HerdrPane) => pane.terminal_id || pane.pane_id;
@@ -32,13 +32,35 @@ export const paneName = (pane: HerdrPane) =>
 	pane.pane_id;
 export const locationOf = (pane: HerdrPane) => pane.foreground_cwd || pane.cwd || "";
 export const belongs = (pane: HerdrPane, session: string) => pane.tokens?.pi_roam_session === session;
-export function selectPane(snapshot: HerdrSnapshot, session: string, selected?: string) {
+/** Only Herdr's live agent name identifies an agent. A pane title or a display label can name anything. */
+export function linkIdentity(snapshot: HerdrSnapshot, pane: HerdrPane) {
+	const row = snapshot.agents?.find(
+		(a) => a.pane_id === pane.pane_id && (!a.terminal_id || a.terminal_id === pane.terminal_id),
+	);
+	const agent = row?.agent || pane.agent;
+	return { ...(agent ? { agent } : {}), ...(row?.name ? { name: row.name } : {}) };
+}
+export function linkedPane(snapshot: HerdrSnapshot, link: TerminalLink) {
+	const pane = snapshot.panes?.find((p) => p.terminal_id && p.terminal_id === link.terminal);
+	if (!pane) return;
+	const current = linkIdentity(snapshot, pane);
+	return current.agent === link.agent && current.name === link.name ? pane : undefined;
+}
+export function linkedPanes(snapshot: HerdrSnapshot, session: string, conversation?: string) {
+	return (snapshot.links ?? []).flatMap((link) => {
+		if (link.session !== session || link.conversation !== conversation) return [];
+		const pane = linkedPane(snapshot, link);
+		return pane ? [pane] : [];
+	});
+}
+export function selectPane(snapshot: HerdrSnapshot, session: string, selected?: string, conversation?: string) {
 	const panes = snapshot.panes ?? [];
 	if (selected) return panes.find((p) => paneKey(p) === selected);
 	const focused = panes.find((p) => p.pane_id === snapshot.focused_pane_id) ?? panes.find((p) => p.focused);
 	return (
 		(focused && belongs(focused, session) ? focused : undefined) ??
 		panes.find((p) => belongs(p, session)) ??
+		linkedPanes(snapshot, session, conversation)[0] ??
 		focused ??
 		panes[0]
 	);

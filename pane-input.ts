@@ -1,8 +1,7 @@
 import { assertAgentWrite } from "./control.ts";
-import { herdr, herdrSnapshot } from "./herdr-cli.ts";
+import { herdr, herdrSnapshot, parseHerdrAnswer, runHerdr, TOKEN_SESSION, TOKEN_SHELL } from "./herdr-cli.ts";
 import { freshPane, PANE_ID } from "./identity.ts";
-import { withPaneLock } from "./pane-lock.ts";
-import { withTerminalWriteLock } from "./shell-open-lock.ts";
+import { LockTimeoutError, withPaneWriteLock } from "./shell-open-lock.ts";
 
 export { PANE_ID, WORKSPACE_ID } from "./identity.ts";
 export { serialByKey } from "./pane-lock.ts";
@@ -25,6 +24,82 @@ export function validInput(body: unknown): body is PaneInput {
 	)
 		return false;
 	return !!text || !!keys?.length;
+}
+
+export type PaneOwner = { readonly session: string; readonly shell: string };
+
+/** An error known to have happened before any text or key was sent to Herdr. */
+export class InputRejectedError extends Error {
+	readonly code = "input_not_sent";
+}
+
+export function isInputRejected(error: unknown): boolean {
+	return (
+		error instanceof InputRejectedError ||
+		error instanceof LockTimeoutError ||
+		(typeof error === "object" &&
+			error !== null &&
+			["input_not_sent", "human_control", "lock_timeout"].includes(String((error as { code?: unknown }).code)))
+	);
+}
+const rejected = (error: unknown): InputRejectedError => {
+	if (error instanceof InputRejectedError) return error;
+	const last = error instanceof Error ? error.message : String(error);
+	return new InputRejectedError(last);
+};
+
+function checkOwner(pane: { tokens?: Readonly<Record<string, string>> }, owner: PaneOwner | undefined): void {
+	if (owner === undefined) return;
+	if (pane.tokens?.[TOKEN_SESSION] !== owner.session || pane.tokens?.[TOKEN_SHELL] !== owner.shell)
+		throw new InputRejectedError(`herdr: stale pane: it no longer belongs to shell "${owner.shell}" in this session`);
+}
+
+/** Agent delivery: the process lock, then SQLite lock, identity/tag recheck and manual control before each Herdr call. */
+async function withAgentWrite<T>(
+	input: { pane: string },
+	terminal: string | undefined,
+	action: string,
+	owner: PaneOwner | undefined,
+	task: (check: () => Promise<void>) => T | Promise<T>,
+	checkFirst = true,
+): Promise<T> {
+	if (!PANE_ID.test(input.pane)) throw rejected(new Error("Invalid Herdr pane input"));
+	if (terminal === undefined || terminal === "")
+		throw rejected(new Error("herdr: agent input needs the pane's stable terminal id; refused"));
+	try {
+		return await withPaneWriteLock(input.pane, terminal, async () => {
+			const check = async (): Promise<void> => {
+				try {
+					const pane = freshPane(await herdrSnapshot(10_000), input.pane, terminal);
+					if (pane === undefined) throw new Error(`stale pane: ${input.pane} is not open with that terminal`);
+					checkOwner(pane, owner);
+					await assertAgentWrite(pane, action);
+				} catch (error) {
+					throw rejected(error);
+				}
+			};
+			if (checkFirst) await check();
+			return await task(check);
+		});
+	} catch (error) {
+		if (error instanceof LockTimeoutError) throw rejected(error);
+		throw error;
+	}
+}
+
+/** Owner-only writes and agent writes share these locks. The callback runs only after a fresh identity check. */
+export async function withAgentLock<T>(
+	input: { pane: string; terminal?: string },
+	action: string,
+	owner: PaneOwner | undefined,
+	task: (check: () => Promise<void>) => T | Promise<T>,
+): Promise<T> {
+	return withAgentWrite(input, input.terminal, action, owner, task);
+}
+
+/** Start a native prompt without waiting under the lock. Identity and scope must be checked by the caller in `task`. */
+export function launchAgentPrompt(args: string[], timeoutMs: number): Promise<unknown> {
+	return runHerdr(args, { timeoutMs }).then((run) => parseHerdrAnswer(run.stdout));
 }
 
 async function writeInput(input: PaneInput, beforeWrite?: () => Promise<void>) {
@@ -53,26 +128,20 @@ async function writeInput(input: PaneInput, beforeWrite?: () => Promise<void>) {
  * terminal (a gone or replaced terminal refuses the write), and a person's takeover of it refuses the write too:
  * checked immediately before each Herdr call, since a takeover may land between text and keys.
  */
-export async function sendPaneInput(input: PaneInput, terminal?: string) {
-	if (!validInput(input)) throw new Error("Invalid Herdr pane input");
-	if (terminal === undefined || terminal === "")
-		throw new Error("herdr: agent input needs the pane's stable terminal id; refused");
-	await withPaneLock(input.pane, async () => {
-		const check = async (): Promise<void> => {
-			const pane = freshPane(await herdrSnapshot(10_000), input.pane, terminal);
-			if (pane === undefined) throw new Error(`stale pane: ${input.pane} is not open with that terminal`);
-			await assertAgentWrite(pane, "agent input");
-		};
-		await withTerminalWriteLock(terminal, () => writeInput(input, check));
-	});
+export async function sendPaneInput(input: PaneInput, terminal?: string, owner?: PaneOwner) {
+	if (!validInput(input)) throw rejected(new Error("Invalid Herdr pane input"));
+	return withAgentWrite(input, terminal, "agent input", owner, (check) => writeInput(input, check), false);
 }
 
-/** Page input names the exact terminal it saw; checking and writing share the pane lock. Never refused by a takeover. */
+/** Page input names the exact terminal it saw; checking and writing share both locks. Never refused by a takeover. */
 export async function sendPageInput(input: PaneInput, terminal: string) {
-	await withPaneLock(input.pane, async () => {
-		const snapshot = await herdrSnapshot(10_000);
-		if (!freshPane(snapshot, input.pane, terminal))
-			throw new Error(`stale pane: ${input.pane} is not open with that terminal`);
-		await writeInput(input);
+	if (!validInput(input)) throw new Error("Invalid Herdr pane input");
+	await withPaneWriteLock(input.pane, terminal, async () => {
+		const check = async () => {
+			const snapshot = await herdrSnapshot(10_000);
+			if (!freshPane(snapshot, input.pane, terminal))
+				throw new Error(`stale pane: ${input.pane} is not open with that terminal`);
+		};
+		await writeInput(input, check);
 	});
 }

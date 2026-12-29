@@ -3,10 +3,9 @@
 // terminal the page saw (`terminal_id`, an opaque identity): a pane id can be reused, a terminal cannot.
 
 import { rm } from "node:fs/promises";
-import { releaseControl } from "./control.ts";
-import { errorText, type HerdrPane, type HerdrSnapshot, herdr, herdrSnapshot } from "./herdr-cli.ts";
-import { freshPane, PANE_ID, TAB_ID, WORKSPACE_ID } from "./identity.ts";
-import { withPaneLock } from "./pane-lock.ts";
+import { releaseControl, withCheckedPane } from "./control.ts";
+import { errorText, type HerdrPane, herdr } from "./herdr-cli.ts";
+import { PANE_ID, TAB_ID, WORKSPACE_ID } from "./identity.ts";
 import { shellStateDirectory } from "./runner.ts";
 
 const validText = (value: unknown, max: number): value is string =>
@@ -82,28 +81,18 @@ export function manageCommand(
 
 /** Runs one validated manage request under the pane lock: a fresh snapshot check, then the one Herdr write. Never throws. */
 export async function manage(request: ManageRequest): Promise<ManageResult> {
-	return withPaneLock(request.pane, async () => {
-		let snapshot: HerdrSnapshot;
-		try {
-			snapshot = await herdrSnapshot(10_000);
-		} catch (error) {
-			return { ok: false, error: errorText(error) };
-		}
-		const pane = freshPane(snapshot, request.pane, request.terminal);
-		if (pane === undefined) {
-			return { ok: false, error: `stale pane: ${request.pane} is not open with that terminal` };
-		}
-		const command = manageCommand(request, pane);
-		if (!command.ok) return { ok: false, error: command.error };
-		try {
+	try {
+		return await withCheckedPane<ManageResult>(request.pane, request.terminal, async (pane) => {
+			const command = manageCommand(request, pane);
+			if (!command.ok) return command;
 			await herdr(command.args, { timeoutMs: 10_000 });
 			if (request.action === "close") await releaseControl(pane).catch(() => {});
 			if (request.action === "close" && pane.tokens?.pi_roam_session && pane.tokens.pi_roam_shell) {
 				await rm(shellStateDirectory(pane), { recursive: true, force: true }).catch(() => {});
 			}
 			return { ok: true };
-		} catch (error) {
-			return { ok: false, error: errorText(error) };
-		}
-	});
+		});
+	} catch (error) {
+		return { ok: false, error: errorText(error) };
+	}
 }

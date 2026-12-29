@@ -2,6 +2,7 @@
 // no React, no Node imports.
 
 import { runRoute } from "./navigation.ts";
+import { runOutcome } from "./notify.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 export type JobRun = NonNullable<HerdrPane["lastRun"]>;
@@ -48,25 +49,10 @@ export const isActiveState = (state: string) => state === "pending" || state ===
  * `unknown` lost tracking, so it is neither running nor failed. `exited` is always a failure.
  */
 export function jobStatus(run: JobRun): JobStatus {
-	switch (run.state) {
-		case "pending":
-		case "running":
-			return run.state;
-		case "ready":
-			return failedExit(run) ? "failed" : "ready";
-		case "unknown":
-			return "unknown";
-		case "interrupted":
-			return "stopped";
-		case "exited":
-			return "failed";
-		default:
-			return failedExit(run) ? "failed" : "done";
-	}
-}
-
-function failedExit(run: JobRun) {
-	return run.exitCode !== null && run.exitCode !== 0 && run.exitCode !== 130;
+	if (run.state === "pending" || run.state === "running" || run.state === "unknown") return run.state;
+	const outcome = runOutcome(run);
+	if (outcome === "failed" || outcome === "stopped") return outcome;
+	return run.state === "ready" ? "ready" : "done";
 }
 
 /** Who controls the shell: a live manual hold, an unverifiable hold (`null`), or shared agent input. */
@@ -79,8 +65,7 @@ export function holdState(pane: HerdrPane, now: number): HoldState {
 /** A short tag of a session id: enough to tell sessions apart beside the shell name, never a name of its own. */
 export function sessionTag(session: string) {
 	const bare = session.replace(/^session:/, "");
-	const head = bare.split("-")[0] || bare;
-	return head.length > 10 ? head.slice(0, 10) : head;
+	return bare.length > 10 ? bare.slice(-8) : bare;
 }
 
 /** The latest job of every shell that belongs to a Pi session, newest activity first. */
@@ -134,8 +119,8 @@ export function countJobs(entries: readonly JobEntry[]): JobCounts {
 	for (const job of entries) {
 		if (job.mine) mine++;
 		if (job.active) active++;
-		else if (job.status === "ready") ready++;
-		else if (job.status === "unknown") unknown++;
+		if (job.run.state === "ready" || (job.status === "stopped" && job.run.uncollected)) ready++;
+		if (job.status === "unknown") unknown++;
 		else if (job.problem) problems++;
 		if (job.hold === "manual") held++;
 		else if (job.hold === "error") holdErrors++;

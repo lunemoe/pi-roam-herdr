@@ -1714,3 +1714,15 @@
 .diagnostics p {
 	overflow-wrap: anywhere;
 }
+.pop form .placement {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	cursor: pointer;
+}
+.pop form .placement input {
+	width: 16px;
+	height: 16px;
+	margin: 0;
+	accent-color: var(--ink);
+}

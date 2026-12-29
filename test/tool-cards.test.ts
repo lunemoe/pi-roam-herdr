@@ -188,6 +188,7 @@ it("resolves an agent name through the snapshot before peek and prompt, keeping 
 			{
 				pane_id: "w2:p3",
 				terminal_id: "term_33",
+				tokens: { pi_roam_session: "session:test", pi_roam_shell: "review" },
 				workspace_id: "w2",
 				tab_id: "w2:t1",
 				agent: "codex",
@@ -252,6 +253,7 @@ it("does not pick an arbitrary agent when a name matches more than one pane", as
 	const pane = (id: string) => ({
 		pane_id: id,
 		terminal_id: `term_${id}`,
+		tokens: { pi_roam_session: "session:test", pi_roam_shell: "review" },
 		workspace_id: "w1",
 		tab_id: "w1:t1",
 		agent: "pi",
@@ -292,4 +294,73 @@ it("does not pick an arbitrary agent when a name matches more than one pane", as
 		else process.env.FAKE_HERDR_LOG = previous.log;
 		rmSync(folder, { recursive: true, force: true });
 	}
+});
+
+it("collects an exact failed result via the worker tool and keeps conversation metadata out of list", async (t) => {
+	const folder = mkdtempSync(join(tmpdir(), "herdr-collect-"));
+	const bin = join(folder, "herdr.mjs");
+	const pane = {
+		pane_id: "w1:p1",
+		terminal_id: "test-collect",
+		tab_id: "w1:t1",
+		workspace_id: "w1",
+		tokens: { pi_roam_session: "session:collect", pi_roam_shell: "ci" },
+	};
+	const previous = { TMPDIR: process.env.TMPDIR, PI_HERDR_BIN: process.env.PI_HERDR_BIN };
+	t.after(() => {
+		for (const [key, value] of Object.entries(previous)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+		rmSync(folder, { recursive: true, force: true });
+	});
+	process.env.TMPDIR = folder;
+	process.env.PI_HERDR_BIN = bin;
+	writeFileSync(
+		bin,
+		`#!/usr/bin/env node
+if (process.argv[2]!=='api'||process.argv[3]!=='snapshot') process.exit(1);
+console.log(JSON.stringify({id:'cli:1',result:{snapshot:{panes:[${JSON.stringify(pane)}]}}}));`,
+		{ mode: 0o700 },
+	);
+	const { runCommand, shellDirectory } = await import("../runner.ts");
+	const { execFileSync } = await import("node:child_process");
+	const tools = herdrTools("session:collect", async () => undefined);
+	const invoke = (name: string, args: Record<string, string | boolean>, conversationId = 2) =>
+		tools.find((tool) => tool.name === name)!.execute(args, { conversationId } as never, {} as never);
+	const run = (extra: Record<string, string | boolean>) => invoke(RUN_TOOL, { shell: "ci", ...extra });
+	const root = await shellDirectory(pane);
+	let launch = "";
+	const { runId } = await runCommand(
+		root,
+		"echo first; false",
+		1,
+		async (line) => {
+			launch = line;
+		},
+		undefined,
+		"1",
+	);
+	execFileSync("/bin/bash", ["-c", `${launch}; true`]);
+	const list = await invoke(LIST_TOOL, {});
+	assert.doesNotMatch(JSON.stringify(list.structuredOutput), /conversation|echo first|uncollected/);
+	assert.match(JSON.stringify(list.structuredOutput), new RegExp(runId));
+	await assert.rejects(run({}), /another conversation/);
+	await assert.rejects(run({ collect: runId, preview: runId }), /cannot be combined/);
+	await assert.rejects(run({ collect: runId, command: "true" }), /cannot be combined/);
+	await assert.rejects(run({ collect: "run-stale" }), /matching/);
+	assert.equal(
+		callLine(CALL_LINES[RUN_TOOL], { kind: "object", value: { shell: "ci", collect: runId } }),
+		`collect ci ${runId}`,
+	);
+	const result = await run({ collect: runId });
+	assert.deepEqual(result.details, {
+		terminal: pane.terminal_id,
+		pane: pane.pane_id,
+		shell: "ci",
+		runId,
+		state: "failed",
+		exitCode: 1,
+	});
+	await assert.rejects(run({ collect: runId }), /matching/);
 });

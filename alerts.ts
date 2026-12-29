@@ -1,11 +1,11 @@
 // One snapshot per visible page, shared by session composers and open Herdr views.
 import { useMemo, useSyncExternalStore } from "react";
-import { belongs } from "./navigation.ts";
+import { belongs, linkedPanes } from "./navigation.ts";
 import { STATE_PATH } from "./paths.ts";
 import type { HerdrSnapshot } from "./types.ts";
 import { AccessDenied, readJson } from "./use-poll.ts";
 
-type Snapshot = { body?: { snapshot: HerdrSnapshot; local: boolean }; error: string };
+type Snapshot = { body?: { snapshot: HerdrSnapshot; local: boolean; core?: unknown }; error: string };
 const EMPTY: Snapshot = { error: "" };
 let current = EMPTY;
 // Diagnostics subscribe separately, so successful polls with unchanged data do not redraw the panel.
@@ -50,8 +50,9 @@ async function load() {
 		const data = await readJson(STATE_PATH, request.signal);
 		if (request.signal.aborted) return;
 		health = { checked: Date.now(), latency: Math.round(performance.now() - start), failures: 0 };
-		const body = { snapshot: (data.snapshot ?? {}) as HerdrSnapshot, local: data.local === true };
-		if (current.error || JSON.stringify(current.body) !== JSON.stringify(body)) publish({ body, error: "" });
+		const body = { snapshot: (data.snapshot ?? {}) as HerdrSnapshot, local: data.local === true, core: data.core };
+		const error = typeof data.tuiError === "string" ? data.tuiError : "";
+		if (current.error !== error || JSON.stringify(current.body) !== JSON.stringify(body)) publish({ body, error });
 		wait = 3000;
 	} catch (error) {
 		if (request.signal.aborted) return;
@@ -113,10 +114,14 @@ export function useHerdrState(enabled: boolean) {
 	const state = useSyncExternalStore(enabled ? subscribe : inactive, () => (enabled ? current : EMPTY));
 	return { ...state, refresh };
 }
-export function useHerdrPresence(session?: string) {
+export function useHerdrPresence(session?: string, conversation?: string) {
 	const { body } = useHerdrState(!!session);
 	return useMemo(() => {
-		const blocked = body?.snapshot.panes?.filter((p) => p.agent_status === "blocked") ?? [];
+		const linked = session && body ? linkedPanes(body.snapshot, session, conversation) : [];
+		const blocked =
+			body?.snapshot.panes?.filter(
+				(p) => p.agent_status === "blocked" && ((session && belongs(p, session)) || linked.includes(p)),
+			) ?? [];
 		return { blocked, ownBlocked: session ? blocked.filter((p) => belongs(p, session)) : [] };
-	}, [body, session]);
+	}, [body, session, conversation]);
 }

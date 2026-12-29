@@ -27,6 +27,7 @@ import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 type Page = "main" | "rename" | "move" | "resize" | "closePane" | "appearance" | "useClient";
 type Props = {
+	linkAction?: React.ReactNode;
 	pane: HerdrPane;
 	snapshot: HerdrSnapshot;
 	disabled: boolean;
@@ -43,6 +44,7 @@ type Props = {
 	update: (changes: Partial<typeof defaults>) => void;
 };
 export function PaneActions({
+	linkAction,
 	pane,
 	snapshot,
 	disabled,
@@ -104,6 +106,7 @@ export function PaneActions({
 							<hr />
 						</>
 					)}
+					{linkAction}
 					<button type="button" onClick={togglePin}>
 						{pinned ? <KeepOffIcon /> : <KeepIcon />}
 						{t(pinned ? "unpin" : "pin")}

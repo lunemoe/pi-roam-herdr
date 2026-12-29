@@ -261,3 +261,25 @@
 .history .run[data-match="true"] {
 	border-color: var(--accent);
 }
+.state[data-state="failed"] {
+	color: var(--danger);
+	background: var(--soft);
+}
+.comparison {
+	margin: 3px 0;
+	padding: 4px 6px;
+	border-radius: 6px;
+	background: var(--soft);
+}
+.comparison summary {
+	cursor: pointer;
+}
+.comparison div {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 6px;
+	margin-top: 4px;
+	font-variant-numeric: tabular-nums;
+}

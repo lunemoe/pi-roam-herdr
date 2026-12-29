@@ -9,6 +9,10 @@
 - **Sessions and projects.** Open Herdr from the composer or command palette. Its panel lives beside the conversation. New shells default to the agent’s working directory and keep their state across commands.
 - **Agent tools and permissions.** Pi Roam exposes 12 individually switchable Herdr tools. Take manual control to pause agent input while a command keeps running.
 - **Background tasks.** See job status below the composer and inspect jobs across sessions. With `wake: true`, Pi Durable can wake the originating agent when a timed-out command finishes.
+- **Linked terminals.** In **More actions**, link a running terminal to this conversation for 24 hours. Screen access is read-only by default. You can separately allow prompts to a verified named agent.
+- **Project attention.** Return to a blocked agent, a failed job or an uncollected result from the Coding sidebar. After a timeout, use `run({ shell, collect: runId })` to retrieve exactly that result.
+
+**Upgrading from 0.8.0** — Agent tools now default to session shells and explicitly linked terminals. Owners retain the full panel. See the [scope and retention rules](SECURITY.md) before opting into broader access or experimental Core observation.
 
 ## Install
 

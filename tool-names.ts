@@ -25,7 +25,7 @@ export const LIST_TOOL = agentTool(HerdrToolsKind.name, "list");
 /** `zero__herdr__tools__close`: close a shell's Herdr pane. */
 export const CLOSE_TOOL = agentTool(HerdrToolsKind.name, "close");
 
-/** `zero__herdr__tools__tree`: inspect the whole Herdr session. */
+/** `zero__herdr__tools__tree`: inspect visible Herdr terminals. */
 export const TREE_TOOL = agentTool(HerdrToolsKind.name, "tree");
 
 /** `zero__herdr__tools__peek`: read another agent's or pane's screen. */

@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+### Changed
+
+- Restrict collaboration tools to session shells and owner-approved conversation links by default. `PI_HERDR_SCOPE=all` restores previous broad access.
+- Collect pending commands by exact run ID. Refuse stale requests and prevent new commands from silently replacing uncollected results.
+- Coordinate owner input, takeover and agent writes across processes. Verify machine identity before resolving project-relative paths.
+
+### Added
+
+- Link existing terminals for 24 hours with optional prompt permission. Open a named shell in a new tab of an existing workspace.
+- Revisit project attention items from the Coding sidebar, prepare reviewed recheck drafts and compare earlier exit codes.
+- Observe Herdr Core metadata through an opt-in `hc` observer. TUI execution stays on the existing backend.
+
 ## [0.8.0]
 
 ### Added

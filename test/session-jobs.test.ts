@@ -29,13 +29,13 @@ it("maps the new run states: ready is awaiting collection, exit 130 is not a fai
 	assert.equal(jobStatus(run("running", null, 1)), "running");
 	assert.equal(jobStatus(run("pending", null, 1)), "pending");
 	assert.equal(jobStatus(run("ready", 0, 1)), "ready");
-	assert.equal(jobStatus(run("ready", 130, 1)), "ready");
+	assert.equal(jobStatus(run("ready", 130, 1)), "stopped");
 	assert.equal(jobStatus(run("ready", 2, 1)), "failed");
 	assert.equal(jobStatus(run("unknown", null, 1)), "unknown");
 	assert.equal(jobStatus(run("interrupted", 130, 1)), "stopped");
 	assert.equal(jobStatus(run("exited", 1, 1)), "failed");
 	assert.equal(jobStatus(run("completed", 0, 1)), "done");
-	assert.equal(jobStatus(run("completed", 130, 1)), "done");
+	assert.equal(jobStatus(run("completed", 130, 1)), "stopped");
 });
 
 it("reads control state: live manual hold, unverified hold (null) and shared agent input", () => {
@@ -112,7 +112,7 @@ it("counts ready, unknown and control states without mixing them into failures",
 		total: 4,
 		mine: 4,
 		active: 0,
-		problems: 1,
+		problems: 2,
 		ready: 2,
 		unknown: 1,
 		held: 1,
@@ -121,7 +121,7 @@ it("counts ready, unknown and control states without mixing them into failures",
 });
 
 it("tags a source session briefly and formats job time by day", () => {
-	assert.equal(sessionTag("01a2c148-070f-7192-a128-30799c447fb4"), "01a2c148");
+	assert.equal(sessionTag("01a2c148-070f-7192-a128-30799c447fb4"), "9c447fb4");
 	assert.equal(sessionTag("session:test"), "test");
 	assert.ok(jobTime(run("completed", 0, now), now).length > 0);
 	assert.ok(jobTime(run("completed", 0, now - 4 * 86_400_000), now).length > 0);
