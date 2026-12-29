@@ -1,0 +1,112 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable release tag (vX.Y.Z)
+        required: true
+        type: string
+      dry_run:
+        description: Verify the release without publishing
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-pi-roam-herdr
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  NODE_VERSION: '26.15.1'
+  NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'lunemoe/pi-roam-herdr' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - name: Require the latest published stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)" = "$TAG"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Check package identity, versions and plugin
+        run: |
+          test "$(node -p 'require("./package.json").name')" = pi-roam-herdr
+          test "v$(node -p 'require("./package.json").version')" = "$TAG"
+          test "v$(node -p 'require("./plugin.json").version')" = "$TAG"
+          npm ci --ignore-scripts --no-fund --no-audit
+          npm run check
+      - name: Compare the release asset with the tagged source
+        id: pack
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="pi-roam-herdr-${TAG#v}.tgz"
+          npm pack --ignore-scripts --silent
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --dir "$RUNNER_TEMP"
+          cmp "$file" "$RUNNER_TEMP/$file"
+          echo "integrity=sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" >> "$GITHUB_OUTPUT"
+          npm publish "$file" --dry-run --ignore-scripts --access public
+
+  publish:
+    needs: verify
+    if: github.event_name == 'release' || !inputs.dry_run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      INTEGRITY: ${{ needs.verify.outputs.integrity }}
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: Fetch only the verified package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          file="pi-roam-herdr-${TAG#v}.tgz"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file"
+          test "sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)" = "$INTEGRITY"
+      - name: Publish with npm trusted publishing and verify integrity
+        run: |
+          package="pi-roam-herdr@${TAG#v}"
+          if [[ "$(npm view "$package" dist.integrity 2>/dev/null || true)" == "$INTEGRITY" ]]; then
+            echo "$package already matches the release."
+            exit 0
+          fi
+          npm publish "pi-roam-herdr-${TAG#v}.tgz" --ignore-scripts --access public --provenance
+          for attempt in {1..12}; do
+            if [[ "$(npm view "$package" dist.integrity --prefer-online 2>/dev/null || true)" == "$INTEGRITY" ]]; then
+              echo "Verified $package on npm."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo '::error::Could not verify the published tarball on npm.'
+          exit 1
