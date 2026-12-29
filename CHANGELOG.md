@@ -1,3 +1,14 @@
+## [0.4.0]
+
+### Added
+
+- Type `/` or open the action menu in the terminal composer. Filter Herdr actions and Pi CLI suggestions, choose with Tab or arrow keys, and pass a literal slash to the terminal for its own completions.
+- Keep Pi CLI completions in the draft until explicitly sent. Preserve plain Enter for unselected input and pass direct terminal keystrokes through unchanged.
+
+### Changed
+
+- Give multiline drafts a full-width editor and a separate toolbar with explicit **Add Enter**, **Send** and **Insert** controls. Collapse them into one row when the keyboard leaves little vertical space.
+
 ## [0.3.0]
 
 ### Added

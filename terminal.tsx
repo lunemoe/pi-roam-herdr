@@ -7,13 +7,12 @@ import {
 	DescriptionIcon,
 	FolderOpenIcon,
 	HistoryIcon,
-	KeyboardIcon,
 	RefreshIcon,
-	SubdirectoryArrowRightIcon,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { memo, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { parseAnsi } from "./ansi.ts";
+import { CommandField, type PaneShortcuts } from "./command-field.tsx";
 import { DirectInput } from "./direct-input.tsx";
 import type { HerdrPane } from "./herdr-cli.ts";
 import { IconButton } from "./icon-button.tsx";
@@ -45,7 +44,7 @@ const KEY_BUTTONS: readonly (readonly [string, string])[] = [
 	["right", "→"],
 ];
 
-type Props = {
+type Props = PaneShortcuts & {
 	files: ReturnType<typeof useHerdrFiles>;
 	insert?: (text: string) => boolean;
 	quoteRequest: number;
@@ -106,6 +105,11 @@ const Output = memo(function Output({
 });
 
 export function Terminal({
+	switcher,
+	openFind,
+	create,
+	nextAgent,
+	previousPane,
 	files,
 	insert,
 	quoteRequest,
@@ -494,47 +498,46 @@ export function Terminal({
 						))}
 					</div>
 				)}
-				<div className={s.compose} data-enter={enter}>
-					<IconButton label={t("keys")} active={keys} onClick={() => setKeys(!keys)}>
-						<KeyboardIcon />
-					</IconButton>
-					<div className={s.field}>
-						<textarea
-							ref={composer}
-							rows={Math.min(4, draft.split("\n").length)}
-							aria-label={t("composer")}
-							title={t("multiline")}
-							placeholder={t("cmdHint")}
-							value={draft}
-							spellCheck={false}
-							autoCapitalize="off"
-							autoComplete="off"
-							readOnly={sending}
-							onChange={(e) => changeDraft(e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-									e.preventDefault();
-									e.stopPropagation();
-									if (!draft && enter && !e.repeat) key("enter");
-									else submit();
+				<CommandField
+					{...{
+						composer,
+						draft,
+						changeDraft,
+						enter,
+						setEnter,
+						keys,
+						setKeys,
+						disabled,
+						sending,
+						switcher,
+						openFind,
+						create,
+						nextAgent,
+						previousPane,
+					}}
+					agent={pane.agent || pane.display_agent}
+					quote={insert && screen.plain.trim() ? reviewQuote : undefined}
+					folder={files.openFolder}
+					history={
+						live
+							? () => {
+									setFrozen(undefined);
+									setHistory(true);
 								}
-							}}
-						/>
-						<IconButton label={t("enterAfter")} active={enter} onClick={() => setEnter(!enter)}>
-							<SubdirectoryArrowRightIcon />
-						</IconButton>
-						<button
-							className={s.submit}
-							type="button"
-							disabled={sending || disabled || !draft}
-							onClick={submit}
-							aria-label={t(enter ? "send" : "insert")}
-							title={t(enter ? "send" : "insert")}
-						>
-							{sending ? "…" : enter ? <ArrowUpwardIcon /> : t("insert")}
-						</button>
-					</div>
-				</div>
+							: undefined
+					}
+					nativeSlash={() => {
+						if (!disabled) {
+							jump();
+							direct.current?.focus({ preventScroll: true });
+							queue.push({ text: "/" });
+						}
+					}}
+					submit={() => {
+						if (!draft && enter) key("enter");
+						else submit();
+					}}
+				/>
 			</div>
 			{overlay && (
 				// biome-ignore lint/a11y/noStaticElementInteractions: Escape from the review controls dismisses their containing sheet.

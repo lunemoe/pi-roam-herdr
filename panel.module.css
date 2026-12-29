@@ -734,65 +734,246 @@
 	white-space: nowrap;
 }
 .compose {
-	padding: 0 10px 11px;
-	gap: 6px;
-}
-.compose > .icon {
-	width: 30px;
-	height: 36px;
-}
-.compose > .icon svg {
-	width: 21px;
-	height: 21px;
+	padding: 0 10px 10px;
 }
 .field {
 	flex: 1;
-	gap: 4px;
+	position: relative;
+	flex-direction: column;
+	align-items: stretch;
+	gap: 6px;
 	background: var(--paper);
 	border: 1px solid color-mix(in srgb, var(--ink) 17%, transparent);
-	border-radius: 12px;
-	padding: 5px 6px 5px 12px;
+	border-radius: 13px;
+	padding: 10px 7px 6px;
 	box-shadow: 0 1px 3px #00000008;
 }
 .field:focus-within {
 	border-color: var(--accent);
-	box-shadow: 0 0 0 3px var(--herdr-tint);
+	box-shadow: 0 0 0 2px var(--herdr-tint);
 }
 .field textarea {
 	color: var(--ink);
 	caret-color: var(--accent);
 	font: 13px / 1.5 var(--mono);
-	flex: 1;
 	outline: none;
 	resize: none;
 	white-space: pre-wrap;
 	scrollbar-width: thin;
-	max-height: 24cqh;
-	min-height: 20px;
+	max-height: 22cqh;
+	min-height: 22px;
 	field-sizing: content;
+	padding-inline: 6px;
 }
 .field textarea::placeholder {
+	font-family: system-ui, sans-serif;
 	color: var(--sub);
 }
-.field .icon[aria-pressed="true"] {
+.fieldBar {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+.fieldBar button {
+	height: 29px;
+	flex: none;
+	font-size: 12px;
+	font-weight: 500;
+	color: var(--sub);
+	padding-inline: 6px;
+	gap: 5px;
+}
+.fieldBar .slash b {
+	display: grid;
+	place-items: center;
+	border-radius: 5px;
+	border: 1px solid var(--line);
+	height: 19px;
+	width: 19px;
+	font: 600 13px var(--mono);
+	background: var(--base);
+}
+.fieldBar .slash[aria-expanded="true"],
+.fieldBar .icon[aria-pressed="true"] {
 	color: var(--accent);
 	background: var(--herdr-tint);
 }
-.field .submit {
+.fieldBar .append {
+	margin-left: auto;
+	font-size: 11.5px;
+	margin-right: 4px;
+	white-space: nowrap;
+}
+.append i {
+	display: grid;
+	place-items: center;
+	width: 14px;
+	height: 14px;
+	border: 1px solid var(--sub);
+	border-radius: 4px;
+}
+.append[aria-pressed="true"] i {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--paper);
+}
+.append i svg {
+	height: 12px;
+	width: 12px;
+}
+.fieldBar .submit {
 	background: var(--accent);
 	color: var(--paper);
 	font-weight: 600;
-	font-size: 12px;
-	min-width: 30px;
-	height: 30px;
-	padding: 0 6px;
+	min-width: 60px;
+	padding-inline: 12px;
 	border-radius: 8px;
 }
-.field .submit:enabled:hover {
+.fieldBar .submit:enabled:hover {
 	background: color-mix(in srgb, var(--accent) 82%, var(--ink));
 }
-.field .submit:disabled {
-	opacity: 0.55;
+.fieldBar .submit:disabled {
+	opacity: 1;
+	background: var(--soft);
+	color: var(--sub);
+}
+.suggestions {
+	position: absolute;
+	z-index: 1;
+	bottom: calc(100% + 6px);
+	inset-inline: 0;
+	overflow: hidden;
+	background: var(--paper);
+	padding: 5px;
+	box-shadow:
+		0 8px 24px #07171722,
+		0 1px 5px #0717170e;
+	border: 1px solid var(--line);
+	border-radius: 13px;
+	display: flex;
+	flex-direction: column;
+	max-height: min(306px, 58cqh, calc(100cqh - 124px));
+}
+.choices {
+	overflow: auto;
+	scrollbar-width: thin;
+	overscroll-behavior: contain;
+}
+.suggestHeading {
+	display: flex;
+	justify-content: space-between;
+	font-size: 11px;
+	font-weight: 600;
+	padding: 6px 9px 4px;
+	color: var(--sub);
+}
+.suggestHeading span {
+	font-weight: 400;
+}
+.suggestions button {
+	width: 100%;
+	justify-content: flex-start;
+	text-align: left;
+	gap: 9px;
+	min-height: 34px;
+	padding: 6px 10px;
+	font-size: 12px;
+	border-radius: 8px;
+}
+.suggestions button[aria-selected="true"] {
+	color: var(--accent);
+	background: var(--herdr-tint);
+}
+.suggestions button b {
+	font: 550 12.5px var(--mono);
+	min-width: 26%;
+	color: var(--accent);
+}
+.suggestions button span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.suggestions button svg {
+	height: 16px;
+	width: 16px;
+	color: var(--sub);
+}
+.suggestions .rawSlash {
+	flex: none;
+	background: var(--base);
+	font-weight: 550;
+	margin-bottom: 3px;
+}
+@container (width < 350px) {
+	.slash span {
+		display: none;
+	}
+	.fieldBar {
+		gap: 1px;
+	}
+	.fieldBar .submit {
+		min-width: 48px;
+		padding-inline: 8px;
+	}
+}
+@media (pointer: coarse) {
+	.fieldBar .slash,
+	.fieldBar .append {
+		min-height: 40px;
+		padding-inline: 7px;
+	}
+	.suggestHeading span {
+		display: none;
+	}
+	.suggestions button {
+		min-height: 38px;
+	}
+	.fieldBar button {
+		min-height: 36px;
+	}
+}
+@container (height < 390px) {
+	.field {
+		flex-direction: row;
+		align-items: center;
+		padding: 3px;
+		gap: 0;
+	}
+	.field textarea {
+		flex: 1;
+	}
+	.fieldBar {
+		display: contents;
+	}
+	.fieldBar .slash {
+		order: -1;
+	}
+	.fieldBar .slash b {
+		display: none;
+	}
+	.fieldBar .slash span {
+		display: none;
+	}
+	.fieldBar .submit {
+		min-width: 44px;
+		padding-inline: 6px;
+	}
+	.fieldBar .append {
+		font-size: 10.5px;
+		gap: 3px;
+		padding-inline: 3px;
+		margin-right: 1px;
+	}
+	.fieldBar .icon {
+		width: 28px;
+	}
+	.fieldBar .slash {
+		padding: 3px;
+	}
+	.suggestions {
+		max-height: min(306px, calc(100cqh - 116px));
+	}
 }
 .pop .danger,
 .pop .danger svg {

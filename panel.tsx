@@ -337,6 +337,11 @@ function Panel({ session, conversation, route }: Props) {
 					<Terminal
 						key={`${selected.pane_id}/${key}`}
 						pane={selected}
+						switcher={switcher}
+						openFind={() => setFind(true)}
+						create={() => toggle("new")}
+						nextAgent={next ? () => pick(next) : undefined}
+						previousPane={previous ? () => pick(previous) : undefined}
 						{...{ size, wrap, find, copy, drafts, visible, enter, setEnter, files, insert, quoteRequest }}
 						disconnected={transitioning || !!error || !!awaiting || busy === "create" || busy === "manage"}
 						closeFind={() => setFind(false)}
