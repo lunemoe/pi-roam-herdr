@@ -1,6 +1,6 @@
 # Herdr
 
-[![CI](https://github.com/lunemoe/pi-roam-herdr/actions/workflows/ci.yml/badge.svg)](https://github.com/lunemoe/pi-roam-herdr/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 `zero.herdr` brings Herdr into Pi Roam: view and drive terminal panes beside the conversation, and give agents persistent, named shells. Herdr keeps ownership of processes, terminal sizes, and workspace layout.
 
