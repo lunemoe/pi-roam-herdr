@@ -10,7 +10,8 @@ import {
 	type PiRoamPrincipal,
 	type Principal,
 } from "@earendil-works/pi-roam/v1";
-import { callerKey, Http, type HttpResponse, OwnerAccess } from "@earendil-works/pi-roam/v1/server";
+import { Machines, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { callerKey, Http, type HttpResponse, OneThing, OwnerAccess, Things } from "@earendil-works/pi-roam/v1/server";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
@@ -56,6 +57,7 @@ import {
 	MANAGE_PATH,
 	PANE_PATH,
 	RECHECK_PATH,
+	REMOTE_PATH,
 	RUNS_PATH,
 	SERVICE_LOG_PATH,
 	SERVICES_PATH,
@@ -65,11 +67,12 @@ import { herdrPlugin } from "./plugin.ts";
 import { ProjectLayouts } from "./project-settings.ts";
 import { ownerRecheck } from "./recheck-ops.ts";
 import { listRechecks } from "./recheck-store.ts";
+import { listSavedHerdrMachines, planMappingChange, readRemoteMap, writeRemoteMap } from "./remote-map.ts";
 import { interruptibleRun, latestRunSummary, recentRuns } from "./runner.ts";
 import { listServices, serviceAction, serviceLog } from "./service-api.ts";
 import { HerdrActivity, HerdrAppearance, HerdrNotify, HerdrPins } from "./settings.ts";
 import { isShellName } from "./shell.ts";
-import { withTerminalWriteLock } from "./shell-open-lock.ts";
+import { withShellOpenLock, withTerminalWriteLock } from "./shell-open-lock.ts";
 import { tuiEvents } from "./tui-events.ts";
 
 /** The Herdr tools' switches, a value per thing; version 2 migrates stored switch lists (see `HerdrSwitchesOptions`). */
@@ -175,6 +178,26 @@ async function owner(ctx: Ctx<Principal>) {
 	return (await ownerAccess(ctx))?.owner.value === true;
 }
 
+/** The owner's Pi machines, including This device, as the machine rule lists them at Pi. */
+async function ownerMachines(ctx: Ctx<PiRoamPrincipal>) {
+	const things = await ctx.get(Things, {});
+	const pi = await things.pi({}, ctx);
+	const watch = await (await ctx.get(Machines, { workspace: pi })).machines.watch(ctx);
+	await watch.stop();
+	const thisDevice = String((await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value);
+	return {
+		thisDevice,
+		rows: watch.value.rows.map((row) => ({
+			machine: row.machine,
+			name: row.name,
+			thisDevice: row.machine === thisDevice,
+			access: row.access,
+			agentsWork: row.agentsWork,
+			status: row.status,
+		})),
+	};
+}
+
 async function watchOwner(socket: FrameSocket, ctx: Ctx<Principal>) {
 	const access = await ownerAccess(ctx);
 	if (access === undefined || access.owner.value !== true) {
@@ -278,7 +301,23 @@ export default defineFacet((host, self) => {
 							const snapshot = await sharedSnapshot(5000);
 							events.update(snapshot.panes ?? []);
 							const links = await readLinks();
-							const local = !process.env.PI_HERDR_MACHINE?.trim();
+							const remoteSelector = process.env.PI_HERDR_MACHINE?.trim();
+							const local = !remoteSelector;
+							let target: Record<string, unknown> = { kind: "local" };
+							if (remoteSelector) {
+								let machine: string | undefined;
+								try {
+									const exact = (await readRemoteMap()).filter((row) => row.profile === remoteSelector);
+									if (exact.length === 1) machine = exact[0].machine;
+								} catch {
+									machine = undefined;
+								}
+								target = {
+									kind: "remote",
+									profile: remoteSelector,
+									...(machine === undefined ? {} : { machine }),
+								};
+							}
 							const sizes = new Map(
 								snapshot.layouts?.flatMap(
 									(layout) => layout.panes?.map((p) => [p.pane_id, p.rect] as const) ?? [],
@@ -305,6 +344,7 @@ export default defineFacet((host, self) => {
 								ok: true,
 								snapshot: { ...snapshot, panes, links, globalAccess: process.env.PI_HERDR_SCOPE === "all" },
 								local,
+								target,
 								core: coreState(),
 							});
 						} catch (error) {
@@ -320,6 +360,65 @@ export default defineFacet((host, self) => {
 									...(code ? { tuiErrorCode: code } : {}),
 								});
 							return json(requestErrorBody(error));
+						}
+					},
+				},
+				/** Owner-only: list Pi machines and saved Herdr profiles, or change one explicit mapping. */
+				[`GET ${REMOTE_PATH}`]: {
+					handler: async (_request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						try {
+							const listed = await ownerMachines(ctx as unknown as Ctx<PiRoamPrincipal>);
+							const mappings = await readRemoteMap();
+							let saved: Awaited<ReturnType<typeof listSavedHerdrMachines>> = [];
+							let savedError: string | undefined;
+							try {
+								saved = await listSavedHerdrMachines();
+							} catch (error) {
+								savedError = errorText(error);
+							}
+							const rows = mappings.map((mapping) => {
+								const profile = saved.find((row) => row.id === mapping.profile);
+								const machine = listed.rows.find((row) => row.machine === mapping.machine);
+								return {
+									...mapping,
+									machineName: machine?.name ?? null,
+									profileLabel: profile?.label ?? null,
+									profileEnabled: profile ? profile.enabled : null,
+									problem: profile === undefined ? "missing" : profile.enabled ? null : "disabled",
+								};
+							});
+							return json({
+								ok: true,
+								thisDevice: listed.thisDevice,
+								machines: listed.rows,
+								saved,
+								mappings: rows,
+								...(savedError ? { savedError } : {}),
+							});
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
+						}
+					},
+				},
+				[`POST ${REMOTE_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const body = await request.json(16384).catch(() => null);
+						if (body === null || typeof body !== "object" || Array.isArray(body))
+							return { kind: "error", status: 400 };
+						try {
+							return await withShellOpenLock("pi-herdr-remote-map", async () => {
+								const listed = await ownerMachines(ctx as unknown as Ctx<PiRoamPrincipal>);
+								const saved = await listSavedHerdrMachines();
+								const current = await readRemoteMap();
+								const next = planMappingChange(current, body, listed.rows, saved);
+								await writeRemoteMap(next);
+								return json({ ok: true, mappings: next });
+							});
+						} catch (error) {
+							const code = error instanceof HerdrError ? error.code : undefined;
+							return json({ ok: false, error: errorText(error), ...(code ? { errorCode: code } : {}) });
 						}
 					},
 				},

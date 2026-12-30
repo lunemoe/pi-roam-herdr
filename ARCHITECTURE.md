@@ -19,6 +19,13 @@
 - `runner.ts` 在本地 Shell 中加载私有脚本，保留目录、函数和环境变量。运行时将输出重定向到文件。`pending` 指向唯一运行 ID。状态不明时先查终端。只有退出码已确认且属于发起对话的任务可由 Agent 明确放弃；所有者的明确确认也可以放弃无来源的旧记录。放弃和新命令在同一把锁下检查，写入保留预览并移除待领取标记，历史记录不删除。归档运行时有界采集启动目录的 Git 分支、HEAD 提交、工作树根和跟踪文件状态摘要，不比较文件内容；无法识别时记录明确原因。`wake.ts` 按来源对话和运行 ID 检查待领取状态，通知仅含标识和状态。
 - `recheck-model.ts`、`git-state.ts`、`recheck-store.ts`、`recheck-ops.ts` 与 `recheck-view.tsx` 管理失败到复验的关联。所有者记录失败证据后，可为同对话同一 Shell 中更晚且退出码已确认的运行建立复验关联，并对比两次记录的分支、提交、工作区、启动目录和异常状态；Git 不可用或缺失快照只显示未知原因。复验通过不是验收：只有所有者能确认解决，且仅限最新一次复验通过；新增复验会清除原确认。证据只存有界的命令、关键错误行和带明确行号的位置，不复制完整输出，Pi 工具、通知和外部终端都收不到这些记录。
 
+## 远程机器映射与执行
+
+- `remote-map.ts` 保存所有者显式映射（Pi 机器 ID → Herdr 已保存配置 ID，私有 JSON，默认 `~/.config/pi-roam-herdr/remote-machines.json`，可用 `PI_HERDR_CONFIG_DIR` 覆盖目录；文件/目录校验属主与 0700/0600，拒绝符号链接、损坏和重复项）。配置只调用 `herdr machine list --json` 并丢弃 SSH target 等字段；只接受 32 位十六进制配置 ID，禁止映射 This device、停用连接和重复使用同一配置，从不变更 Herdr 机器目录、凭据或连接。`server.ts` 的 `REMOTE_PATH` 路由仅所有者可读写，读取 Pi 的 `Machines` 列表和已保存 Herdr 机器；`remote-view.tsx` 在偏好设置中列出并编辑映射。
+- `target.ts` 在每次工具调用前解析目标：本机/有 Work 的 Pi 机器使用本地 Herdr（或遗留部署级 `PI_HERDR_MACHINE`，解析为唯一精确 ID）；远程 Pi 机器必须有 Work、精确映射，并在调用时重新核对 Herdr 已保存目录中该 ID 存在且启用。任何缺失、停用、歧义或不一致都报出明确配置错误，绝不按标签/主机名模糊匹配，也不回退本地。`herdr-scope.ts` 用 `AsyncLocalStorage` 把目标环境及前缀绑定到该异步调用；`herdr-cli.ts`、锁、控制文件、关联存储、委派 SQLite、命令状态目录和读取游标都从活动目标取前缀，因此相同 pane/terminal ID 不会跨机器串用。工具错误分类新增 `config`（映射/保存机器不可用）和 `remote`（远程服务器未就绪、不支持转发等），认证失败仍提示由用户在终端处理，插件不启动服务、不改凭据、不重连。
+- 远程 `open` 等工具通过 `herdr --machine <profile-id>` 官方 API 转发；`remote-run.ts` 的 `run` 不使用本机共享文件：命令 base64 分块经 `pane run` 上传到远程 `/tmp/pi-roam-herdr-<hash>/<runId>`（0700），主脚本在远程用原子 `mkdir claim` 保证同一 `runId` 最多执行一次，`eval` 在当前 shell 保留 `cd`/变量/函数，输出重定向到远程私有文件并用不连续拼接的唯一结束标记报告退出码和字节数；标记经过拆分，避免被终端回显误匹配。超时仅结束等待；断线不会标记成功或重发已确认的提交，不确定提交由 `collect` 只读检查屏幕、确认空闲后清除残行并复用同一幂等脚本。完成后经 `pane read` 分块取回输出（最多末尾 256 KiB 字节，再按本地规则截到 64K UTF-16 单元、去 ANSI），记录、预览与最多 8 条历史保存在 Pi 私有本地目录（按目标作用域），远程临时目录不自动删除。远程 `wake` 明确拒绝；`discard` 仅允许已确认退出码的运行，不读取完整输出、不重复执行。
+- 页面 `STATE_PATH` 返回当前页面目标（`local` 或 `remote` 及其精确匹配映射的 Pi 机器）；`pi-files.tsx` 在远程页面目标匹配映射且所有者对该 Pi 机器有 Use 时用 Pi Files 打开该机器上的文件，否则不提供本地/猜测链接。页面面板本身仍是部署范围（本地或 `PI_HERDR_MACHINE`），不按对话机器切换；需要查看远程面板时由所有者将页面目标设为同一配置 ID。受管开发服务与 `pi-ports.ts` 仍仅处理本机 This device 的已验证端口，远程目标保持不可用并沿用 Pi Ports 的正式权限/拒绝边界。
+
 ## 常驻开发服务
 
 - `services.ts` 保存每个 Pi 会话的服务记录与私有日志（`/tmp/pi-herdr-svc-<hash>`，0700/0600，按 Herdr 前缀与会话 ID 哈希）；服务在 Herdr Shell 中通过一段私有 Node 启动脚本脱离出监督进程，监督进程在独立会话/进程组内以前台子进程运行命令、追加日志并写入原子退出状态。启动使用 `runner.ts` 的临时运行（不写入 Shell 命令历史）。服务名、端口冲突、已监听端口和每会话 32 个上限在创建时检查；停止/重启在服务锁内进行，停止前重新核对 `/proc/<pid>/stat` 启动时间、属主、标记环境变量和进程组/会话 ID，只向该已核验进程组发信号，宽限后升级 SIGKILL。正在运行服务的终端 Shell 不可关闭（`manage.ts` 与 `tools.ts` 的 `close` 都检查）。Herdr 窗格消失后记录标为 detached，日志与核验后的停止仍可用。
@@ -34,7 +41,8 @@
 | --- | --- |
 | `PI_HERDR_BIN` | 指定可信的 Herdr CLI，默认依次查找 `HERDR_BIN_PATH`、常见安装路径和 PATH |
 | `PI_HERDR_SESSION` | 指定本地命名会话 |
-| `PI_HERDR_MACHINE` | 优先使用已保存的 SSH 机器。打开远程 Shell 需绝对路径，用 `send` 和 `capture` 交互。`run` 依赖本地共享文件 |
+| `PI_HERDR_MACHINE` | 页面/旧配置的部署级显式 Herdr 目标（精确配置 ID 或唯一标签）。工具调用解析为已保存且启用的精确配置 ID；会话在远程 Pi 机器上仍要求显式映射与 Work。插件不重连、不改凭据、不启动远程服务 |
+| `PI_HERDR_CONFIG_DIR` | 所有者远程映射的配置目录，默认 `~/.config/pi-roam-herdr`（测试隔离用） |
 | `PI_HERDR_SCOPE` | 默认仅会话 Shell 和指定对话的链接。慎用全局 `all` |
 | `PI_HERDR_HISTORY` | 设为 `0` 停止归档并隐藏已有记录。待领取任务仍能预览，不会删除旧文件或聊天记录 |
 | `PI_HERDR_CORE_BIN` | 默认关闭。指定可信的 `hc` 路径后启用只读观察，页面停止查询一分钟后释放订阅 |

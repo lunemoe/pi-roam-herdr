@@ -55,7 +55,9 @@
 		"test:tool-offline": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-tool-offline.mjs",
 		"test:tui": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-tui.mjs",
 		"test:page": "node scripts/test.mjs --page",
-		"test:reliability": "node scripts/check-reliability.mjs"
+		"test:reliability": "node scripts/check-reliability.mjs",
+		"test:remote-cli": "node scripts/check-remote-cli.mjs",
+		"test:remote-loopback": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-remote-loopback.mjs"
 	},
 	"repository": {
 		"type": "git",

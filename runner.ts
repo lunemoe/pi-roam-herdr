@@ -1,42 +1,29 @@
 // A worker owns one Pi session. Keep shell bookkeeping private and independent of scrollback.
-import { createHash, randomBytes } from "node:crypto";
-import { link, lstat, mkdir, mkdtemp, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { link, lstat, mkdtemp, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { captureGit } from "./git-state.ts";
-import { type HerdrPane, herdrPrefix } from "./herdr-cli.ts";
+import type { HerdrPane } from "./herdr-cli.ts";
+import { activeEnv } from "./herdr-scope.ts";
 import { isInputRejected } from "./pane-input.ts";
 import type { GitEvidence } from "./recheck-model.ts";
+import { remoteLatestRunSummary, remoteRecentRuns } from "./remote-run.ts";
 import { runSummary, type ShellRunSummary, stripAnsi, truncateTail } from "./shell.ts";
+import {
+	checkPrivateDirectory as checkDirectory,
+	ensureShellDirectory,
+	shellKey,
+	shellStateDirectory,
+} from "./shell-key.ts";
 import { withShellOpenLock } from "./shell-open-lock.ts";
 import type { RunInfo } from "./types.ts";
 
+export { shellKey, shellStateDirectory, ensureShellDirectory };
 const active = new Set<string>();
 const LIMIT = 64_000;
 const RUN_ID = /^run-[a-zA-Z0-9]{1,64}$/;
-
-/** A stable key for a shell's private run state: the same across plugin reloads while terminal and session stay. */
-type ShellIdentity = Pick<HerdrPane, "pane_id" | "terminal_id" | "tokens">;
-export function shellKey(pane: ShellIdentity) {
-	const key = JSON.stringify([herdrPrefix(), pane.tokens?.pi_roam_session, pane.terminal_id || pane.pane_id]);
-	return createHash("sha256").update(key).digest("hex");
-}
-export function shellStateDirectory(pane: ShellIdentity) {
-	return join(tmpdir(), `pi-herdr-${shellKey(pane)}`);
-}
-async function checkDirectory(dir: string) {
-	const info = await lstat(dir);
-	if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
-		throw new Error("Herdr shell requires a private directory");
-}
-
-export async function ensureShellDirectory(pane: HerdrPane) {
-	const dir = shellStateDirectory(pane);
-	await mkdir(dir, { mode: 0o700, recursive: true });
-	await checkDirectory(dir);
-	return dir;
-}
 
 // Only writers holding the run lock may release or archive pending launches.
 export const shellDirectory = ensureShellDirectory;
@@ -183,7 +170,7 @@ async function ownsOutput(dir: string, pid: string) {
 export async function interruptibleRun(pane: HerdrPane, runId: string) {
 	if (
 		process.platform !== "linux" ||
-		process.env.PI_HERDR_MACHINE?.trim() ||
+		activeEnv().PI_HERDR_MACHINE?.trim() ||
 		!pane.terminal_id ||
 		!pane.tokens?.pi_roam_session ||
 		!pane.tokens.pi_roam_shell ||
@@ -248,13 +235,8 @@ async function describeRun(dir: string, ended?: End): Promise<RunInfo> {
 
 /** Snapshot a pending job without collecting it or affecting the session's read cursor. */
 export async function recentRuns(pane: HerdrPane): Promise<RunInfo[]> {
-	if (
-		process.env.PI_HERDR_MACHINE?.trim() ||
-		!pane.terminal_id ||
-		!pane.tokens?.pi_roam_session ||
-		!pane.tokens.pi_roam_shell
-	)
-		return [];
+	if (!pane.terminal_id || !pane.tokens?.pi_roam_session || !pane.tokens.pi_roam_shell) return [];
+	if (activeEnv().PI_HERDR_MACHINE?.trim()) return remoteRecentRuns(pane);
 	const root = shellStateDirectory(pane);
 	try {
 		await checkDirectory(root);
@@ -274,13 +256,8 @@ export async function recentRuns(pane: HerdrPane): Promise<RunInfo[]> {
 type OwnerSummary = ShellRunSummary & Pick<RunInfo, "conversation" | "uncollected">;
 const summaries = new Map<string, { revision: string; last: OwnerSummary }>();
 export async function latestRunSummary(pane: HerdrPane): Promise<OwnerSummary | undefined> {
-	if (
-		process.env.PI_HERDR_MACHINE?.trim() ||
-		!pane.terminal_id ||
-		!pane.tokens?.pi_roam_session ||
-		!pane.tokens.pi_roam_shell
-	)
-		return;
+	if (!pane.terminal_id || !pane.tokens?.pi_roam_session || !pane.tokens.pi_roam_shell) return;
+	if (activeEnv().PI_HERDR_MACHINE?.trim()) return remoteLatestRunSummary(pane);
 	const root = shellStateDirectory(pane);
 	await checkDirectory(root);
 	const pending = await optional(join(root, "pending"));

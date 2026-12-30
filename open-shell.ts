@@ -1,4 +1,3 @@
-import { isAbsolute } from "node:path";
 import {
 	errorText,
 	herdr,
@@ -9,6 +8,7 @@ import {
 	TOKEN_SESSION,
 	TOKEN_SHELL,
 } from "./herdr-cli.ts";
+import { activeEnv } from "./herdr-scope.ts";
 import { freshPane, PANE_ID, WORKSPACE_ID } from "./identity.ts";
 import { serialByKey } from "./pane-lock.ts";
 import { sessionTag } from "./session-jobs.ts";
@@ -43,8 +43,9 @@ export function openShell(
 				);
 			if (taken.includes(shell))
 				fail(`this session already has a live shell named "${shell}"; use it, close it, or pick another name`);
-			const remote = process.env.PI_HERDR_MACHINE?.trim();
-			if (remote && (!cwd || !isAbsolute(cwd))) fail("A remote Herdr shell needs an absolute cwd on that machine");
+			const remote = activeEnv().PI_HERDR_MACHINE?.trim();
+			const absolute = cwd !== undefined && /^(?:[A-Za-z]:[\\/]|\/(?!\/))/.test(cwd);
+			if (remote && (!cwd || !absolute)) fail("A remote Herdr shell needs an absolute cwd on that machine");
 			const folder = remote && cwd ? cwd : await localFolder();
 			const label = `π ${shell} · ${sessionTag(session)}`;
 			if (placement && freshPane(snapshot, placement.pane, placement.terminal)?.workspace_id !== placement.workspace)

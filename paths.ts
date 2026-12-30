@@ -4,6 +4,9 @@ import { herdrPlugin } from "./plugin.ts";
 
 /** `GET`: the Herdr session snapshot (workspaces, tabs, panes, agents), read-only. */
 export const STATE_PATH = herdrPlugin.route("state");
+
+/** Owner-only GET/POST: explicit Pi machine to saved, enabled Herdr SSH profile mappings. */
+export const REMOTE_PATH = herdrPlugin.route("remote");
 /** Owner-only POST issues a single-use URL for TUI snapshot refresh signals. */
 export const EVENTS_PATH = herdrPlugin.route("events");
 /** Owner-only association of a live terminal with a specific conversation. */

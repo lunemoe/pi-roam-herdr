@@ -26,7 +26,7 @@ import {
 	str,
 	unsafe,
 } from "@earendil-works/pi-roam/v1";
-import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harness";
 import type { ConversationId, ToolOutcome } from "@earendil-works/pi-roam/v1/worker";
 import type { CodeModeTool, HarnessTool, Holding } from "@earendil-works/pi-roam/v1/worker/harness";
@@ -48,6 +48,7 @@ import {
 	shellsOf,
 	TOKEN_SHELL,
 } from "./herdr-cli.ts";
+import { activeEnv, activeTarget, withHerdrTarget } from "./herdr-scope.ts";
 import { freshPane } from "./identity.ts";
 import { jobProgress } from "./job-progress.ts";
 import { openShell } from "./open-shell.ts";
@@ -60,6 +61,7 @@ import {
 	WORKSPACE_ID,
 	withAgentLock,
 } from "./pane-input.ts";
+import { clearRemoteState, remoteRunCommand } from "./remote-run.ts";
 import {
 	ensureShellDirectory,
 	latestRunSummary,
@@ -72,11 +74,11 @@ import {
 import { scopedSnapshot } from "./scope.ts";
 import { liveServicesOfTerminal } from "./services.ts";
 import { checkedShellName, deltaSince, runSummary, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
+import { type MachineAccessAnswer, type MachineAccessOf, resolveHerdrTarget } from "./target.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 /** Where a conversation works now (OpenHarness.location); none when it works nowhere. */
 export type LocationOf = (conversation: ConversationId, context: Context) => Promise<Location | undefined>;
-export type LocalMachineOf = (location: Location, context: Context) => Promise<boolean>;
 
 import type { wakeTask } from "./wake.ts";
 
@@ -133,13 +135,40 @@ export function hasLocalWork(holding: Pick<Holding, "things"> | null | undefined
 	return false;
 }
 
-/** `cwd` as a folder on this device. Never map another machine's relative/default folder onto this device. */
+/** Whether the session's agents hold a live Work grant on any machine thing `machine` (This device or remote). */
+export function hasMachineWork(holding: Pick<Holding, "things"> | null | undefined, machine: string): boolean {
+	if (!holding) return false;
+	for (const entries of holding.things.values()) {
+		for (const { thing, kind, implements: face, granted, ref } of entries) {
+			if (thing !== machine || !granted.has("work")) continue;
+			if (kind !== ThisDevice.name && face !== Machine.name) continue;
+			if (ref.state.value.kind === "live" && ref.granted.has("work")) return true;
+		}
+	}
+	return false;
+}
+
+/** An absolute path as a remote machine spells it (POSIX or Windows drive); `~` is left out on purpose. */
+const REMOTE_ABSOLUTE = /^(?:[A-Za-z]:[\\/]|\/(?!\/))/;
+/** `cwd` as a folder on the target machine. Never map another machine's relative or default folder onto this one. */
 async function resolveCwd(
 	location: Location | undefined,
 	cwd: string | undefined,
-	localOf: LocalMachineOf | undefined,
+	accessOf: MachineAccessOf | undefined,
 	context: Context,
 ): Promise<string> {
+	const target = activeTarget();
+	if (target?.kind === "remote") {
+		if (cwd !== undefined && cwd !== "") {
+			if (cwd.startsWith("~"))
+				fail("`cwd` from a home folder (~) is not known here: give an absolute path on that machine");
+			if (!REMOTE_ABSOLUTE.test(cwd)) fail("a remote Herdr shell needs an absolute cwd on that machine");
+			return cwd;
+		}
+		if (location !== undefined && target.machine === location.machine && REMOTE_ABSOLUTE.test(location.folder))
+			return location.folder;
+		fail("a remote Herdr shell needs an absolute cwd on that machine");
+	}
 	if (cwd !== undefined && cwd !== "") {
 		if (cwd.startsWith("~")) fail("`cwd` from a home folder (~) is not known here: give it relative or full");
 		if (isAbsolute(cwd)) {
@@ -148,21 +177,29 @@ async function resolveCwd(
 		}
 		if (location === undefined)
 			fail("this conversation works in no folder, so a relative `cwd` has nothing to be relative to");
-		if (localOf === undefined || !(await localOf(location, context)))
+		if (accessOf === undefined) fail("cannot verify that this conversation's machine is this device");
+		let local: MachineAccessAnswer;
+		try {
+			local = await accessOf(location, context);
+		} catch (error) {
+			fail(`cannot verify that this conversation's machine is this device: ${errorText(error)}`);
+		}
+		if (local !== true && local !== "local")
 			fail("this conversation works on another machine; a relative `cwd` cannot be opened in a local shell");
 		const full = resolve(location.folder, cwd);
 		if (!isDirectory(full)) fail(`the folder ${full} does not exist on this device`);
 		return full;
 	}
 	if (location !== undefined) {
-		if (localOf === undefined) fail("cannot verify that this conversation's machine is this device");
-		let local = false;
+		if (accessOf === undefined) fail("cannot verify that this conversation's machine is this device");
+		let local: MachineAccessAnswer;
 		try {
-			local = await localOf(location, context);
+			local = await accessOf(location, context);
 		} catch (error) {
 			fail(`cannot verify that this conversation's machine is this device: ${errorText(error)}`);
 		}
-		if (!local) fail("this conversation works on another machine; give an absolute local `cwd` to open a shell");
+		if (local !== true && local !== "local")
+			fail("this conversation works on another machine; give an absolute local `cwd` to open a shell");
 		if (isDirectory(location.folder)) return location.folder;
 	}
 	return homedir();
@@ -222,6 +259,32 @@ async function foregroundOf(paneId: string): Promise<{ readonly busy: boolean; r
 	}
 }
 
+/** One tool boundary that resolves and verifies the conversation's Herdr target before any Herdr call. */
+function withResolvedTarget(tool: CodeModeTool, locationOf: LocationOf, accessOf?: MachineAccessOf): CodeModeTool {
+	const execute = (tool as unknown as { execute?: (...args: unknown[]) => unknown }).execute;
+	if (typeof execute !== "function") return tool;
+	const scoped = async (...args: unknown[]) => {
+		const [, api, context] = args as [unknown, { conversationId?: ConversationId } | undefined, Context];
+		let location: Location | undefined;
+		try {
+			location = api?.conversationId === undefined ? undefined : await locationOf(api.conversationId, context);
+		} catch (error) {
+			fail(`cannot verify where this conversation works: ${errorText(error)}`);
+		}
+		let access: MachineAccessAnswer | undefined;
+		if (location !== undefined && accessOf !== undefined) {
+			try {
+				access = await accessOf(location, context);
+			} catch (error) {
+				fail(`cannot verify this conversation's machine access: ${errorText(error)}`);
+			}
+		}
+		const target = await resolveHerdrTarget(location, access);
+		return withHerdrTarget(target, async () => execute.apply(tool, args));
+	};
+	return { ...(tool as unknown as object), execute: scoped } as unknown as CodeModeTool;
+}
+
 /** One tool boundary for Herdr outages, authentication and permission failures; ordinary failures pass through. */
 function withHerdrErrors(tool: CodeModeTool): CodeModeTool {
 	const execute = (tool as unknown as { execute?: (...args: unknown[]) => unknown }).execute;
@@ -236,16 +299,16 @@ function withHerdrErrors(tool: CodeModeTool): CodeModeTool {
 	return { ...(tool as unknown as object), execute: mapped } as unknown as CodeModeTool;
 }
 
-/** The tools for session `session`'s agents; `locationOf` places a shell, `localOf` checks machine identity. */
+/** The tools for session `session`'s agents; `locationOf` places a shell, `accessOf` checks the machine grant. */
 export function herdrTools(
 	session: string,
 	locationOf: LocationOf,
 	completion?: Completion,
-	localOf?: LocalMachineOf,
+	accessOf?: MachineAccessOf,
 ): readonly CodeModeTool[] {
 	return (
 		[
-			openTool(session, locationOf, localOf),
+			openTool(session, locationOf, accessOf),
 			runTool(session, completion),
 			sendTool(session),
 			readTool(session),
@@ -259,11 +322,13 @@ export function herdrTools(
 			waitTool(session),
 			focusTool(session),
 		] as unknown as readonly CodeModeTool[]
-	).map(withHerdrErrors);
+	)
+		.map((tool) => withResolvedTarget(tool, locationOf, accessOf))
+		.map(withHerdrErrors);
 }
 
 /** `open`: a new persistent shell in a Herdr workspace of its own, tagged with this session's id. */
-function openTool(session: string, locationOf: LocationOf, localOf?: LocalMachineOf): HarnessTool {
+function openTool(session: string, locationOf: LocationOf, accessOf?: MachineAccessOf): HarnessTool {
 	return defineTool({
 		name: TOOL("open"),
 		subject: herdrSubject,
@@ -290,7 +355,7 @@ function openTool(session: string, locationOf: LocationOf, localOf?: LocalMachin
 		structuredOutputSchema: ANSWER_SCHEMA,
 		execute: async ({ name, cwd }, api, context) => {
 			const { value, terminal } = await openShell(session, name, cwd, async () =>
-				resolveCwd(await locationOf(api.conversationId, context), cwd, localOf, context),
+				resolveCwd(await locationOf(api.conversationId, context), cwd, accessOf, context),
 			);
 			return answer(
 				value,
@@ -312,7 +377,7 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 			"lastRun does); the command runs in the shell itself, so cd, export and " +
 			"variables persist for later calls, and its stdout and stderr are captured to a file, not the screen: the " +
 			"answer is the real output (ANSI stripped, at most its last 64K characters; skipped counts those left " +
-			"out). exitCode is the command's own ($?), null on timeout or missing status. Local shells only. For REPLs, editors, ssh or anything that needs " +
+			"out). exitCode is the command's own ($?), null on timeout or missing status. Works on local shells and explicitly mapped remote Pi machines; wake is local-only. For REPLs, editors, ssh or anything that needs " +
 			"the terminal, use send instead. Refused while another program is in front of the shell. " +
 			"For a read-only check, supply preview with a run ID from list({recent:true}) instead of command or timeout. " +
 			"This answers {shell,runId,state,command,cwd?,startedAt,finishedAt?,exitCode,output,skipped} with the latest 12,000 bytes of output. " +
@@ -363,10 +428,11 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 				fail("collect cannot be combined with command, preview or wake");
 			if (wake && (!command || preview !== undefined || !completion))
 				fail("wake requires a new local command and an available completion watcher");
+			const remote = activeTarget()?.kind === "remote" || Boolean(activeEnv().PI_HERDR_MACHINE?.trim());
+			if (wake && remote)
+				fail("wake requires a local shared-file command; use collect with the returned run ID for remote runs");
 			const { pane } = await resolveShell(session, shell);
 			const terminal = pane.terminal_id;
-			if (process.env.PI_HERDR_MACHINE?.trim())
-				fail("run requires local shared files. Use send and capture on a remote machine.");
 			if (!terminal) fail("run requires a stable terminal ID");
 			if (discard !== undefined) {
 				const result = await discardRun(
@@ -421,23 +487,36 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 						`shell "${shell}" is busy running ${fg.names.join(", ") || "another program"}; wait for it, or use send to type into it`,
 					);
 			}
-			const result = await runCommand(
-				await shellDirectory(pane),
-				command,
-				(timeout ?? 60) * 1000,
-				// Bind the submission to this session even if another client has replaced the ownership tags.
-				(line) => sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }, terminal, { session, shell }),
-				async () =>
-					(await sharedSnapshot(5000).catch(() => ({ panes: [pane] }))).panes?.some((p) =>
-						terminal ? p.terminal_id === terminal : p.pane_id === pane.pane_id,
-					) === true,
-				conversationKey(api.conversationId),
-				collect,
-				async () => {
-					const fresh = await resolveShell(session, shell);
-					if (fresh.pane.terminal_id !== terminal) fail("shell changed before collection");
-				},
-			);
+			const timeoutMs = (timeout ?? 60) * 1000;
+			const conversation = conversationKey(api.conversationId);
+			const result = remote
+				? await remoteRunCommand({
+						pane,
+						session,
+						shell,
+						...(command === undefined ? {} : { command }),
+						...(collect === undefined ? {} : { collectId: collect }),
+						timeoutMs,
+						conversation,
+					})
+				: await runCommand(
+						await shellDirectory(pane),
+						command,
+						timeoutMs,
+						// Bind the submission to this session even if another client has replaced the ownership tags.
+						(line) =>
+							sendPaneInput({ pane: pane.pane_id, text: line, keys: ["enter"] }, terminal, { session, shell }),
+						async () =>
+							(await sharedSnapshot(5000).catch(() => ({ panes: [pane] }))).panes?.some((p) =>
+								terminal ? p.terminal_id === terminal : p.pane_id === pane.pane_id,
+							) === true,
+						conversation,
+						collect,
+						async () => {
+							const fresh = await resolveShell(session, shell);
+							if (fresh.pane.terminal_id !== terminal) fail("shell changed before collection");
+						},
+					);
 			let watching = false;
 			if (wake && result.timedOut && completion) {
 				try {
@@ -603,7 +682,7 @@ function listTool(session: string): HarnessTool {
 		description:
 			"List this session's persistent shells (the Herdr panes it opened): { shells } with each shell's name, " +
 			"pane, workspace, tab, folder, title and whether it is focused, plus lastRun (id, state, startedAt, " +
-			"finishedAt, durationMs, exitCode, source (self/other/unknown), awaitingCollection, discarded?; no command or output) for each local shell with a run. During manual control, " +
+			"finishedAt, durationMs, exitCode, source (self/other/unknown), awaitingCollection, discarded?; no command or output) for each target shell with a run. During manual control, " +
 			"controlUntil gives the expiry in Unix milliseconds (null if unknown). Read or collect only while held. " +
 			"With recent:true, each row includes recentRuns summaries for run({shell, preview:id}).",
 		parameters: obj({
@@ -671,6 +750,7 @@ function closeTool(session: string): HarnessTool {
 				async () => {
 					await herdr(["pane", "close", pane.pane_id]);
 					await releaseControl(pane).catch(() => {});
+					await clearRemoteState(pane);
 					await rm(shellStateDirectory(pane), { recursive: true, force: true });
 				},
 			);

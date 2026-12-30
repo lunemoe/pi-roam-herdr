@@ -9,6 +9,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { activeEnv } from "./herdr-scope.ts";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 
 export type { HerdrAgent, HerdrPane, HerdrSnapshot, HerdrTab, HerdrWorkspace } from "./types.ts";
@@ -42,7 +43,7 @@ export function herdrBinary(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 /** The global options before every Herdr command: the machine or the named session this Pi talks to. */
-export function herdrPrefix(env: NodeJS.ProcessEnv = process.env): string[] {
+export function herdrPrefix(env: NodeJS.ProcessEnv = activeEnv()): string[] {
 	const machine = env.PI_HERDR_MACHINE?.trim();
 	if (machine !== undefined && machine !== "") return ["--machine", machine];
 	const session = env.PI_HERDR_SESSION?.trim();
@@ -58,7 +59,7 @@ export function runHerdr(
 	args: readonly string[],
 	options: { readonly timeoutMs?: number; readonly env?: NodeJS.ProcessEnv } = {},
 ): Promise<HerdrRun> {
-	const env = options.env ?? process.env;
+	const env = options.env ?? activeEnv();
 	const full = [...herdrPrefix(env), ...args];
 	return new Promise((resolve, reject) => {
 		execFile(
@@ -140,8 +141,8 @@ export async function herdr(
 }
 
 /** The live snapshot of the Herdr session this Pi talks to. */
-export async function herdrSnapshot(timeoutMs = 15_000): Promise<HerdrSnapshot> {
-	const result = (await herdr(["api", "snapshot"], { timeoutMs })) as { snapshot?: HerdrSnapshot };
+export async function herdrSnapshot(timeoutMs = 15_000, env: NodeJS.ProcessEnv = activeEnv()): Promise<HerdrSnapshot> {
+	const result = (await herdr(["api", "snapshot"], { timeoutMs, env })) as { snapshot?: HerdrSnapshot };
 	const snapshot = result?.snapshot;
 	if (snapshot === undefined || snapshot === null || typeof snapshot !== "object") {
 		throw new HerdrError("bad_answer", "herdr api snapshot answered no snapshot");
@@ -173,7 +174,7 @@ export function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-export type HerdrProblemKind = "offline" | "auth" | "permission";
+export type HerdrProblemKind = "offline" | "auth" | "permission" | "config" | "remote";
 export type HerdrProblem = { readonly kind: HerdrProblemKind; readonly code: string; readonly diagnostic: string };
 
 const OFFLINE_CODES = new Set([
@@ -225,6 +226,24 @@ const AUTH_MESSAGE =
 	/\b(unauthori[sz]ed|unauthenticated|not authenticated|authentication (?:failed|required|needed)|auth(?:entication)? failed|sign[ -]?in (?:required|expired|failed)|login (?:required|expired|failed)|invalid (?:api |access |bearer )?token|token (?:expired|invalid|revoked)|requires authentication|ssh authentication failed|host key verification failed|too many authentication failures)\b|permission denied \(publickey/i;
 const PERMISSION_MESSAGE =
 	/\b(permission denied|operation not permitted|access denied|access is denied|forbidden|not authori[sz]ed|insufficient permissions?|owner only|eacces|eperm)\b/i;
+const CONFIG_CODES = new Set([
+	"machine_disabled",
+	"remote_profile_missing",
+	"remote_profile_ambiguous",
+	"remote_profile_invalid",
+	"remote_profile_in_use",
+	"remote_machine_unknown",
+	"remote_machine_local",
+	"remote_map_invalid",
+	"remote_map_unreadable",
+	"remote_map_write",
+	"remote_list_failed",
+]);
+const REMOTE_CODES = new Set(["remote_forwarding_unsupported", "remote_not_ready", "remote_startup_failed"]);
+const CONFIG_MESSAGE =
+	/no configured herdr remote connection mapping|marked as this device but mapped|is disabled|is not among the saved machines|matches more than one saved machine|herdr machine list --json|remote machine mapping/i;
+const REMOTE_MESSAGE =
+	/does not support machine api forwarding|remote server is not ready for saved machines|remote server startup failed|remote platform detection failed|remote ssh connection failed/i;
 const OFFLINE_MESSAGE =
 	/no herdr server is (?:running|responding)|server_not_running|failed to connect to (?:the )?(?:running )?server|failed to connect to (?:remote )?herdr|herdr (?:server|service) (?:is )?(?:not running|stopped|unavailable)|connection (?:refused|reset|closed|aborted|lost|timed out)|broken pipe|socket hang up|timed out while connecting|not connected|disconnected\b|\bherdr .* timed out after \d+ ?ms\b/i;
 const EXEC_TIMEOUT = /\bherdr .* timed out after \d+ ?ms\b/i;
@@ -274,13 +293,19 @@ export function herdrProblem(error: unknown): HerdrProblem | undefined {
 	const offlineCode = codes.find((code) => OFFLINE_CODES.has(code) || /^(?:connection|socket|network)_/.test(code));
 	const authCode = codes.find((code) => AUTH_CODES.has(code));
 	const permissionCode = codes.find((code) => PERMISSION_CODES.has(code));
+	const configCode = codes.find((code) => CONFIG_CODES.has(code));
+	const remoteCode = codes.find((code) => REMOTE_CODES.has(code));
 	let kind: HerdrProblemKind | undefined;
 	let code: string | undefined;
 	if (offlineCode !== undefined) [kind, code] = ["offline", offlineCode];
 	else if (authCode !== undefined) [kind, code] = ["auth", authCode];
 	else if (permissionCode !== undefined) [kind, code] = ["permission", permissionCode];
+	else if (configCode !== undefined) [kind, code] = ["config", configCode];
+	else if (remoteCode !== undefined) [kind, code] = ["remote", remoteCode];
 	else if (AUTH_MESSAGE.test(text)) kind = "auth";
 	else if (PERMISSION_MESSAGE.test(text)) kind = "permission";
+	else if (CONFIG_MESSAGE.test(text)) kind = "config";
+	else if (REMOTE_MESSAGE.test(text)) kind = "remote";
 	else if (OFFLINE_MESSAGE.test(text) || (codes.includes("timeout") && EXEC_TIMEOUT.test(text))) kind = "offline";
 	if (kind === undefined) return undefined;
 	const raw = [...new Set(messages.map((message) => message.trim()).filter(Boolean))].join(" | ");
@@ -298,20 +323,26 @@ export function mapHerdrToolError(error: unknown): unknown {
 			? "herdr: Herdr is not running, stopped responding, or the connection was interrupted. This plugin does not start Herdr automatically: ask the user to start it in a terminal (run 'herdr'), then retry this call. Details: " +
 				detail
 			: problem.kind === "auth"
-				? "herdr: Herdr refused the request because authentication or sign-in failed or is missing. This plugin does not start Herdr or change credentials: ask the user to sign in or reconnect the configured Herdr target, then retry this call. Details: " +
+				? "herdr: Herdr refused the request because authentication or sign-in failed or is missing. This plugin does not start Herdr, change credentials or reconnect saved machines: ask the user to sign in or run herdr machine reconnect in their terminal, then retry this call. Details: " +
 					detail
-				: "herdr: Herdr refused the request because permission was denied. Check that this user can access the Herdr service and its socket, or ask the owner to grant access, then retry this call. This plugin does not start Herdr automatically. Details: " +
-					detail;
+				: problem.kind === "permission"
+					? "herdr: Herdr refused the request because permission was denied. Check that this user can access the Herdr service and its socket, or ask the owner to grant access, then retry this call. This plugin does not start Herdr automatically. Details: " +
+						detail
+					: problem.kind === "config"
+						? "herdr: the Herdr remote mapping or saved machine is not usable. Ask the owner to check the mapped, enabled Herdr SSH connection in Settings; this plugin does not guess by hostname or label, change credentials, enable machines or reconnect. Details: " +
+							detail
+						: "herdr: the remote Herdr server is not ready or cannot be reached for this saved machine. This plugin never installs, starts, restarts or upgrades a remote server and never falls back to local: check Herdr on that machine, then retry this call. Details: " +
+							detail;
 	return new HerdrError(problem.code, message, { cause: error });
 }
 
 // Read-only consumers may join the same in-flight snapshot. Writes always call herdrSnapshot directly.
 const reading = new Map<string, Promise<HerdrSnapshot>>();
-export function sharedSnapshot(timeoutMs: number) {
-	const key = JSON.stringify([herdrBinary(), herdrPrefix(), timeoutMs]);
+export function sharedSnapshot(timeoutMs: number, env: NodeJS.ProcessEnv = activeEnv()) {
+	const key = JSON.stringify([herdrBinary(env), herdrPrefix(env), timeoutMs]);
 	const current = reading.get(key);
 	if (current) return current;
-	const next = herdrSnapshot(timeoutMs).finally(() => reading.delete(key));
+	const next = herdrSnapshot(timeoutMs, env).finally(() => reading.delete(key));
 	reading.set(key, next);
 	return next;
 }

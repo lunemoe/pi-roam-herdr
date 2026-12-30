@@ -6,8 +6,12 @@ import { tuiRefresh } from "./tui-refresh.ts";
 import type { HerdrSnapshot } from "./types.ts";
 import { AccessDenied, type ConnectionProblem, connectionProblem, RequestError, readJson } from "./use-poll.ts";
 
+export type HerdrPageTarget =
+	| { readonly kind: "local" }
+	| { readonly kind: "remote"; readonly profile: string; readonly machine?: string };
+
 type Snapshot = {
-	body?: { snapshot: HerdrSnapshot; local: boolean; core?: unknown };
+	body?: { snapshot: HerdrSnapshot; local: boolean; core?: unknown; target?: HerdrPageTarget };
 	error: string;
 	problem?: ConnectionProblem;
 };
@@ -96,7 +100,16 @@ async function load() {
 			latency: Math.round(performance.now() - start),
 			failures: 0,
 		};
-		const body = { snapshot: (data.snapshot ?? {}) as HerdrSnapshot, local: data.local === true, core: data.core };
+		const target =
+			data.target && typeof data.target === "object" && (data.target as { kind?: unknown }).kind === "remote"
+				? (data.target as HerdrPageTarget)
+				: ({ kind: "local" } as const);
+		const body = {
+			snapshot: (data.snapshot ?? {}) as HerdrSnapshot,
+			local: data.local === true,
+			core: data.core,
+			target,
+		};
 		const error = typeof data.tuiError === "string" ? data.tuiError : "";
 		const code = typeof data.tuiErrorCode === "string" ? data.tuiErrorCode : undefined;
 		const problem = error ? connectionProblem(new RequestError(error, code)) : undefined;

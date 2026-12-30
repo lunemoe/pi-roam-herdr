@@ -15,7 +15,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { HERDR_SWITCHES, HerdrToolsKind } from "./contract.ts";
 import { herdrPlugin } from "./plugin.ts";
-import { hasLocalWork, herdrTools } from "./tools.ts";
+import { hasLocalWork, hasMachineWork, herdrTools } from "./tools.ts";
 import { wakeTask } from "./wake.ts";
 
 export default defineFacet((host, self) => {
@@ -41,7 +41,12 @@ export default defineFacet((host, self) => {
 				session,
 				async (conversation, context) => harness.value?.location(conversationKey(conversation), context),
 				completion,
-				async (location) => hasLocalWork(held.value, location.machine),
+				async (location) =>
+					hasLocalWork(held.value, location.machine)
+						? "local"
+						: hasMachineWork(held.value, location.machine)
+							? "remote"
+							: "none",
 			),
 		);
 	});

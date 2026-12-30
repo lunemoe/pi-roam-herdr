@@ -54,13 +54,13 @@ it("never maps a remote project onto a matching local path, and preserves a new 
 	await assert.rejects(open(undefined), /cannot verify/);
 	assert.doesNotMatch(await readFile(log, "utf8"), /create/);
 	await open(true, ".");
-	await open(false, folder);
+	await assert.rejects(open(false, folder), /no configured Herdr remote connection mapping/);
 	await assert.rejects(open(true, folder, "uncertain"), /could not confirm tags/);
 	const calls = (await readFile(log, "utf8"))
 		.trim()
 		.split("\n")
 		.map((line) => JSON.parse(line) as string[]);
-	assert.equal(calls.filter((args) => args[1] === "create" && args.includes(folder)).length, 3);
+	assert.equal(calls.filter((args) => args[1] === "create" && args.includes(folder)).length, 2);
 	assert.equal(
 		calls.some((args) => args[1] === "close"),
 		false,

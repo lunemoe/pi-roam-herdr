@@ -6,6 +6,7 @@ import { type PreferenceControlProps, usePreference } from "@earendil-works/pi-r
 import { useState } from "react";
 import { messages } from "./messages.ts";
 import { notifyMessages } from "./notify-messages.ts";
+import { RemoteMachines } from "./remote-view.tsx";
 import {
 	type Appearance,
 	HerdrActivity,
@@ -87,64 +88,67 @@ export function AppearancePicker({ label, description }: PreferenceControlProps)
 					? n("notifyDesktopBlocked")
 					: undefined;
 	return (
-		<RowList>
-			<PickRow
-				data={{ "data-preference-choice": HerdrAppearance.name }}
-				label={label}
-				description={description}
-				value={view.theme}
-				options={THEMES.map((value) => ({ value, label: t(LABELS[value]) }))}
-				onPick={(theme) => void save({ ...view, theme: theme as Appearance })}
-			/>
-			<PickRow
-				data={{ "data-preference-choice": "pi-roam-herdr.size" }}
-				label={t("settingsSize")}
-				description={t("settingsSizeHint")}
-				value={String(view.size)}
-				options={SIZE_OPTIONS}
-				onPick={(size) => void save({ ...view, size: Number(size) })}
-			/>
-			<SwitchRow
-				label={t("settingsWrap")}
-				description={t("settingsWrapHint")}
-				checked={view.wrap}
-				onChange={(wrap) => void save({ ...view, wrap })}
-				data={{ "data-herdr-preference": "wrap" }}
-			/>
-			<SwitchRow
-				label={t("activity")}
-				description={t("activityHint")}
-				checked={activity}
-				onChange={(value) => {
-					setFailed(undefined);
-					void setActivity(value, BACKGROUND_CONTEXT).catch((err) => setFailed(String(err)));
-				}}
-			/>
-			<SwitchRow
-				label={n("notify")}
-				description={n("notifyHint")}
-				checked={notify.enabled}
-				onChange={(enabled) => saveNotify({ ...notify, enabled })}
-				data={{ "data-herdr-preference": "notify" }}
-			/>
-			<PickRow
-				label={n("notifyAfter")}
-				description={n("notifyAfterHint")}
-				value={String(notify.seconds)}
-				options={DELAY_OPTIONS}
-				onPick={notify.enabled ? (seconds) => saveNotify({ ...notify, seconds: Number(seconds) }) : undefined}
-				data={{ "data-preference-choice": "pi-roam-herdr.notify.seconds" }}
-			/>
-			<SwitchRow
-				label={n("notifyDesktop")}
-				description={n("notifyDesktopHint")}
-				checked={notify.desktop && desktop === "granted"}
-				disabled={!notify.enabled || desktop === "unsupported" || desktop === "denied" || desktop === "blocked"}
-				onChange={toggleDesktop}
-				data={{ "data-herdr-preference": "notify-desktop" }}
-			/>
-			{desktopNote ? <output>{desktopNote}</output> : null}
-			{failed === undefined ? null : <ErrorLine text={failed} />}
-		</RowList>
+		<>
+			<RowList>
+				<PickRow
+					data={{ "data-preference-choice": HerdrAppearance.name }}
+					label={label}
+					description={description}
+					value={view.theme}
+					options={THEMES.map((value) => ({ value, label: t(LABELS[value]) }))}
+					onPick={(theme) => void save({ ...view, theme: theme as Appearance })}
+				/>
+				<PickRow
+					data={{ "data-preference-choice": "pi-roam-herdr.size" }}
+					label={t("settingsSize")}
+					description={t("settingsSizeHint")}
+					value={String(view.size)}
+					options={SIZE_OPTIONS}
+					onPick={(size) => void save({ ...view, size: Number(size) })}
+				/>
+				<SwitchRow
+					label={t("settingsWrap")}
+					description={t("settingsWrapHint")}
+					checked={view.wrap}
+					onChange={(wrap) => void save({ ...view, wrap })}
+					data={{ "data-herdr-preference": "wrap" }}
+				/>
+				<SwitchRow
+					label={t("activity")}
+					description={t("activityHint")}
+					checked={activity}
+					onChange={(value) => {
+						setFailed(undefined);
+						void setActivity(value, BACKGROUND_CONTEXT).catch((err) => setFailed(String(err)));
+					}}
+				/>
+				<SwitchRow
+					label={n("notify")}
+					description={n("notifyHint")}
+					checked={notify.enabled}
+					onChange={(enabled) => saveNotify({ ...notify, enabled })}
+					data={{ "data-herdr-preference": "notify" }}
+				/>
+				<PickRow
+					label={n("notifyAfter")}
+					description={n("notifyAfterHint")}
+					value={String(notify.seconds)}
+					options={DELAY_OPTIONS}
+					onPick={notify.enabled ? (seconds) => saveNotify({ ...notify, seconds: Number(seconds) }) : undefined}
+					data={{ "data-preference-choice": "pi-roam-herdr.notify.seconds" }}
+				/>
+				<SwitchRow
+					label={n("notifyDesktop")}
+					description={n("notifyDesktopHint")}
+					checked={notify.desktop && desktop === "granted"}
+					disabled={!notify.enabled || desktop === "unsupported" || desktop === "denied" || desktop === "blocked"}
+					onChange={toggleDesktop}
+					data={{ "data-herdr-preference": "notify-desktop" }}
+				/>
+				{desktopNote ? <output>{desktopNote}</output> : null}
+				{failed === undefined ? null : <ErrorLine text={failed} />}
+			</RowList>
+			<RemoteMachines />
+		</>
 	);
 }

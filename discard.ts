@@ -1,6 +1,8 @@
 import { assertAgentWrite, withCheckedPane } from "./control.ts";
 import { shellsOf } from "./herdr-cli.ts";
+import { activeEnv } from "./herdr-scope.ts";
 import { PANE_ID } from "./identity.ts";
+import { remoteDiscardPending, remoteRunRoot } from "./remote-run.ts";
 import { discardPending, shellStateDirectory } from "./runner.ts";
 import { isShellName } from "./shell.ts";
 
@@ -36,11 +38,13 @@ export function validDiscard(value: unknown): value is DiscardRequest {
 }
 
 export async function discardRun(request: DiscardRequest, caller: "agent" | "owner") {
-	if (!validDiscard(request) || (caller === "agent" && !request.conversation) || process.env.PI_HERDR_MACHINE?.trim())
-		throw new Error("Discard requires an exact local session shell and run ID");
+	if (!validDiscard(request) || (caller === "agent" && !request.conversation))
+		throw new Error("Discard requires an exact session shell and run ID");
 	const { pane, terminal, shell, session, runId, conversation } = request;
-	const root = shellStateDirectory({ pane_id: pane, terminal_id: terminal, tokens: { pi_roam_session: session } });
-	await discardPending(root, runId, conversation, (commit) =>
+	const identity = { pane_id: pane, terminal_id: terminal, tokens: { pi_roam_session: session } };
+	const remote = Boolean(activeEnv().PI_HERDR_MACHINE?.trim());
+	const root = remote ? remoteRunRoot(identity) : shellStateDirectory(identity);
+	await (remote ? remoteDiscardPending : discardPending)(root, runId, conversation, (commit) =>
 		withCheckedPane(pane, terminal, async (current, snapshot) => {
 			const matches = shellsOf(snapshot, session).filter((p) => p.tokens?.pi_roam_shell === shell);
 			if (matches.length !== 1 || matches[0] !== current)

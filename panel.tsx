@@ -120,7 +120,13 @@ function Panel({ session, conversation, route }: Props) {
 	const { pins, recent, toggle: pin } = useFavorites(session, key);
 	const pinKeys = pins.map((p) => p.pane);
 	const panes = snapshot.panes ?? [];
-	const files = useHerdrFiles(session, conversation, body?.local === true, selected ? locationOf(selected) : "");
+	const files = useHerdrFiles(
+		session,
+		conversation,
+		body?.local === true,
+		selected ? locationOf(selected) : "",
+		body?.target,
+	);
 	const { quote, expanded, resume, sheet } = useQuoteReview(session, conversation);
 	const returnToChat = useReturnToChat();
 	const [quoteRequest, requestQuote] = useState(0);
