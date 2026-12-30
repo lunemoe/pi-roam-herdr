@@ -42,3 +42,6 @@ export const WAIT_TOOL = agentTool(HerdrToolsKind.name, "wait");
 
 /** `zero__herdr__tools__focus`: focus a workspace or agent in Herdr. */
 export const FOCUS_TOOL = agentTool(HerdrToolsKind.name, "focus");
+
+/** `zero__herdr__tools__service`: manage this session's resident dev services and private previews. */
+export const SERVICE_TOOL = agentTool(HerdrToolsKind.name, "service");

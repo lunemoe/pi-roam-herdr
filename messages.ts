@@ -155,7 +155,7 @@ export const messages = herdrPlugin.messages({
 		toolsTitle: "Herdr tools",
 		toolsNote:
 			"The agents' Herdr tools: persistent shells kept in Herdr panes (open, run, send, read, capture, list, close), " +
-			"and seeing and driving the Herdr session (tree, peek, prompt, wait, focus).",
+			"seeing and driving the Herdr session (tree, peek, prompt, wait, focus), and this session's dev services (service).",
 		toolsHidden: "An Admin above may hide these tools from the agents below.",
 		toolOpen: "Open shell",
 		toolOpenLine: "Open a new persistent shell: a Herdr workspace and pane tagged with this session's id.",
@@ -181,6 +181,9 @@ export const messages = herdrPlugin.messages({
 		toolWaitLine: "Wait until an agent in a Herdr pane reaches a state.",
 		toolFocus: "Focus in Herdr",
 		toolFocusLine: "Focus a workspace or agent in Herdr.",
+		toolService: "Dev services",
+		toolServiceLine:
+			"List, start, stop, restart and read bounded logs of this session's dev services; manage private Pi Ports previews (off by default).",
 		switchPane: "Switch pane",
 		searchPanes: "Find a pane",
 		all: "All",
@@ -461,7 +464,7 @@ export const messages = herdrPlugin.messages({
 		toolsTitle: "Herdr-Werkzeuge",
 		toolsNote:
 			"Die Herdr-Werkzeuge der Agenten: dauerhafte Shells in Herdr-Panes (open, run, send, read, capture, list, close) " +
-			"und die Herdr-Sitzung sehen und steuern (tree, peek, prompt, wait, focus).",
+			"die Herdr-Sitzung sehen und steuern (tree, peek, prompt, wait, focus) sowie die Entwicklungsdienste dieser Sitzung (service).",
 		toolsHidden: "Ein Admin darüber kann diese Werkzeuge vor den Agenten darunter verbergen.",
 		toolOpen: "Shell öffnen",
 		toolOpenLine:
@@ -488,6 +491,9 @@ export const messages = herdrPlugin.messages({
 		toolWaitLine: "Wartet, bis ein Agent in einem Herdr-Pane einen Zustand erreicht.",
 		toolFocus: "In Herdr fokussieren",
 		toolFocusLine: "Fokussiert einen Workspace oder Agenten in Herdr.",
+		toolService: "Entwicklungsdienste",
+		toolServiceLine:
+			"Listet, startet, stoppt, startet neu und liest begrenzte Protokolle der Entwicklungsdienste dieser Sitzung; verwaltet private Pi-Ports-Vorschauen (standardmäßig aus).",
 		switchPane: "Bereich wechseln",
 		searchPanes: "Bereich suchen",
 		all: "Alle",
@@ -766,7 +772,7 @@ export const messages = herdrPlugin.messages({
 		toolsTitle: "Herdr 工具",
 		toolsNote:
 			"Agent 的 Herdr 工具：保存在 Herdr 窗格中的持久 Shell（open、run、send、read、capture、list、close），" +
-			"以及查看和操作 Herdr 会话（tree、peek、prompt、wait、focus）。",
+			"查看和操作 Herdr 会话（tree、peek、prompt、wait、focus），以及本会话的开发服务（service）。",
 		toolsHidden: "上方的管理员可以对下方的 Agent 隐藏这些工具。",
 		toolOpen: "打开 Shell",
 		toolOpenLine: "打开一个新的持久 Shell：一个带有此会话 ID 标记的 Herdr 工作区和窗格。",
@@ -792,6 +798,8 @@ export const messages = herdrPlugin.messages({
 		toolWaitLine: "等待 Herdr 窗格中的 Agent 进入某个状态。",
 		toolFocus: "在 Herdr 中聚焦",
 		toolFocusLine: "在 Herdr 中聚焦工作区或 Agent。",
+		toolService: "开发服务",
+		toolServiceLine: "列出、启动、停止、重启并读取本会话开发服务的有界日志；管理 Pi Ports 私有预览（默认关闭）。",
 		switchPane: "切换窗格",
 		searchPanes: "查找窗格",
 		all: "全部",

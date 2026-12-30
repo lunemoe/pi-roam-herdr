@@ -112,6 +112,7 @@ export default defineFacet((_host, self) => {
 			prompt: { label: messages.message("toolPrompt"), line: messages.message("toolPromptLine") },
 			wait: { label: messages.message("toolWait"), line: messages.message("toolWaitLine") },
 			focus: { label: messages.message("toolFocus"), line: messages.message("toolFocusLine") },
+			service: { label: messages.message("toolService"), line: messages.message("toolServiceLine") },
 		},
 	});
 });

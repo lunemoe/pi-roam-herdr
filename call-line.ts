@@ -23,6 +23,7 @@ import {
 	READ_TOOL,
 	RUN_TOOL,
 	SEND_TOOL,
+	SERVICE_TOOL,
 	TREE_TOOL,
 	WAIT_TOOL,
 } from "./tool-names.ts";
@@ -100,6 +101,18 @@ export const CALL_LINES = {
 	[DELIVERY_TOOL]: (args) => `delivery${prefixed(" ", args.taskId)}${prefixed(" · ", args.kind)}`,
 	[WAIT_TOOL]: (args) => `wait ${targetOf(args)}${prefixed(" → ", args.until)}`,
 	[FOCUS_TOOL]: (args) => `focus ${targetOf(args, "workspace")}`,
+	[SERVICE_TOOL]: (args) => {
+		const action = typeof args.action === "string" ? args.action : "service";
+		const target =
+			typeof args.name === "string" && args.name !== ""
+				? args.name
+				: typeof args.id === "string" && args.id !== ""
+					? args.id
+					: typeof args.shell === "string" && args.shell !== ""
+						? args.shell
+						: "";
+		return `service ${action}${target === "" ? "" : ` ${target}`}`;
+	},
 } as const satisfies Record<string, LineOf>;
 
 export function callLine(line: LineOf, args: CardArgs): string {

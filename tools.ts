@@ -72,6 +72,7 @@ import {
 	shellStateDirectory,
 } from "./runner.ts";
 import { scopedSnapshot } from "./scope.ts";
+import { serviceTool } from "./service-tool.ts";
 import { liveServicesOfTerminal } from "./services.ts";
 import { checkedShellName, deltaSince, runSummary, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
 import { type MachineAccessAnswer, type MachineAccessOf, resolveHerdrTarget } from "./target.ts";
@@ -321,6 +322,7 @@ export function herdrTools(
 			deliveryTool(session),
 			waitTool(session),
 			focusTool(session),
+			serviceTool(session, locationOf),
 		] as unknown as readonly CodeModeTool[]
 	)
 		.map((tool) => withResolvedTarget(tool, locationOf, accessOf))

@@ -19,6 +19,7 @@ import {
 	READ_TOOL,
 	RUN_TOOL,
 	SEND_TOOL,
+	SERVICE_TOOL,
 	WAIT_TOOL,
 } from "../tool-names.ts";
 import { herdrTools } from "../tools.ts";
@@ -83,6 +84,18 @@ it("draws shell calls with their shell and arguments", () => {
 	);
 	assert.equal(callLine(CALL_LINES[READ_TOOL], { kind: "object", value: { shell: "build" } }), "read build");
 	assert.equal(callLine(CALL_LINES[CAPTURE_TOOL], { kind: "object", value: { shell: "build" } }), "capture build");
+	assert.equal(
+		callLine(CALL_LINES[SERVICE_TOOL], {
+			kind: "object",
+			value: { action: "start", shell: "build", name: "web", command: "TOKEN=secret npm run dev" },
+		}),
+		"service start web",
+	);
+	assert.equal(
+		callLine(CALL_LINES[SERVICE_TOOL], { kind: "object", value: { action: "status", id: "svc-0123456789abcdef" } }),
+		"service status svc-0123456789abcdef",
+	);
+	assert.equal(callLine(CALL_LINES[SERVICE_TOOL], { kind: "object", value: { action: "list" } }), "service list");
 	assert.equal(callLine(CALL_LINES[LIST_TOOL], { kind: "object", value: {} }), "list");
 	assert.equal(callLine(CALL_LINES[CLOSE_TOOL], { kind: "object", value: { shell: "build" } }), "close build");
 	assert.equal(callLine(CALL_LINES[READ_TOOL], { kind: "cut", text: '{"shell":"build"}' }), "read build");
