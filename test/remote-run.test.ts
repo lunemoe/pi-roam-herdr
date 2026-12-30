@@ -5,12 +5,14 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, it } from "node:test";
+import { herdrPrefix } from "../herdr-cli.ts";
 import { writeRemoteMap } from "../remote-map.ts";
+import { assertCleanupTarget } from "../remote-run.ts";
 import { LIST_TOOL, OPEN_TOOL, RUN_TOOL, TREE_TOOL } from "../tool-names.ts";
 import { herdrTools } from "../tools.ts";
 
@@ -102,7 +104,7 @@ process.on("SIGTERM", () => { shell.kill("SIGKILL"); server.close(); process.exi
 	await writeFile(
 		bin,
 		`#!/usr/bin/env node
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 const raw = process.argv.slice(2);
 appendFileSync(${JSON.stringify(log)}, JSON.stringify(raw) + "\\n");
@@ -156,6 +158,26 @@ if (args[0] === "pane" && args[1] === "wait-output") {
 }
 if (args[0] === "pane" && args[1] === "run") {
   const line = args[3];
+  if (line.includes("PIH_CLEAN_DONE_")) {
+    if (state.failCleanupBeforeExec) {
+      state.failCleanupBeforeExec = false; save();
+      fail("server_not_running", "no herdr server is running at /home/example/.herdr.sock; run herdr");
+    }
+    const quoted = line.split("'").filter((part) => part.startsWith("/tmp/pi-roam-herdr-"));
+    if (state.tamperMeta) {
+      const metaPath = quoted.find((part) => part.endsWith("/meta"));
+      if (metaPath) writeFileSync(metaPath, "tampered");
+      state.tamperMeta = false; save();
+    }
+    if (state.symlinkRun) {
+      const runPath = quoted.find((part) => part.includes("/run-") && !part.endsWith("/meta") && !part.endsWith("/c-"));
+      if (runPath) {
+        renameSync(runPath, runPath + ".real");
+        symlinkSync(runPath + ".real", runPath);
+      }
+      state.symlinkRun = false; save();
+    }
+  }
   if (state.dropMainBeforeExec && line.includes('eval "$(cat')) {
     state.dropMainBeforeExec = false; save();
     fail("server_not_running", "no herdr server is running at /home/example/.herdr.sock; run herdr");
@@ -327,6 +349,17 @@ it("opens a remote shell with an absolute remote cwd and runs commands with pers
 	const preview = await invoke(RUN_TOOL, { shell: "build", preview: shell.lastRun!.id });
 	assert.equal(val(preview).output, "/tmp:hello");
 	assert.equal(val(preview).state, "completed");
+	// Successful collection persists the result and disposes only the run's output/uploads; claim/meta stay.
+	const runDir = join(remoteBase(ID_A), String(val(kept).runId));
+	assert.equal(existsSync(join(runDir, "output")), false);
+	assert.equal(existsSync(join(runDir, "status")), false);
+	assert.equal(existsSync(join(runDir, "claim")), true);
+	const meta = await readFile(join(runDir, "meta"), "utf8");
+	assert.match(meta, new RegExp(`^[a-f0-9]{24}:${String(val(kept).runId)}:[a-f0-9]{16}$`));
+	assert.deepEqual(
+		(await readdir(runDir)).filter((name) => name.startsWith("c-")),
+		[],
+	);
 });
 
 it("times out without losing the job and collects the same run exactly once", async () => {
@@ -385,32 +418,15 @@ it("observes a completed uncertain submission without resending it", async () =>
 	assert.equal(await counter(counterFile), "z");
 });
 
-it("keeps a confirmed result when output fetch fails, then discards without repeating the command", async () => {
-	const counterFile = join(dir, "discard-counter");
-	await setState({ failProbe: true });
-	await assert.rejects(
-		invoke(RUN_TOOL, { shell: "build", command: `printf w >> ${counterFile}; printf discard-ok` }),
-		/Herdr is not running/i,
-	);
-	await new Promise((done) => setTimeout(done, 200));
-	const list = await invoke(LIST_TOOL, {});
-	const runId = (val(list) as { shells: { lastRun?: { id: string; state: string; exitCode: number } }[] }).shells[0]
-		?.lastRun;
-	assert.equal(runId?.state, "ready");
-	assert.equal(runId?.exitCode, 0);
-	const discarded = await invoke(RUN_TOOL, { shell: "build", discard: runId!.id });
-	assert.equal(val(discarded).discarded, true);
-	assert.equal(await counter(counterFile), "w");
-	const after = await invoke(LIST_TOOL, {});
-	const last = (val(after) as { shells: { lastRun?: { discarded?: boolean } }[] }).shells[0]?.lastRun;
-	assert.equal(last?.discarded, true);
-});
-
 it("never resends an unconfirmed submission after a dropped line or a lost remote claim", async () => {
 	const mainLines = async () =>
 		(await calls()).filter(
 			(args) =>
-				args[0] === "pane" && args[1] === "run" && typeof args[3] === "string" && args[3].includes('eval "$(cat'),
+				args[0] === "--machine" &&
+				args[2] === "pane" &&
+				args[3] === "run" &&
+				typeof args[5] === "string" &&
+				args[5].includes('eval "$(cat'),
 		).length;
 	const localRoot = join(
 		dir,
@@ -434,6 +450,11 @@ it("never resends an unconfirmed submission after a dropped line or a lost remot
 	assert.equal(val(dropped).exitCode, null);
 	assert.equal(await mainLines(), beforeDrop, "no resend after a dropped main line");
 	assert.equal(existsSync(droppedFile), false, "the dropped command never ran");
+	assert.equal(
+		existsSync(join(remoteBase(ID_A), droppedId, "meta")),
+		true,
+		"an unconfirmed run keeps its remote files",
+	);
 	await rm(localRoot, { recursive: true, force: true });
 	// The command ran once, then its remote claim/output directory and the screen marker were lost before collection.
 	const lostFile = join(dir, "lost-claim-counter");
@@ -456,3 +477,121 @@ it("never resends an unconfirmed submission after a dropped line or a lost remot
 	assert.equal(await counter(lostFile), "c", "the command ran exactly once");
 	await rm(localRoot, { recursive: true, force: true });
 });
+
+it("keeps a confirmed result when output fetch fails, then discards without repeating the command", async () => {
+	const counterFile = join(dir, "discard-counter");
+	await setState({ failProbe: true });
+	await assert.rejects(
+		invoke(RUN_TOOL, { shell: "build", command: `printf w >> ${counterFile}; printf discard-ok` }),
+		/Herdr is not running/i,
+	);
+	await new Promise((done) => setTimeout(done, 200));
+	const list = await invoke(LIST_TOOL, {});
+	const runId = (val(list) as { shells: { lastRun?: { id: string; state: string; exitCode: number } }[] }).shells[0]
+		?.lastRun;
+	assert.equal(runId?.state, "ready");
+	assert.equal(runId?.exitCode, 0);
+	const discarded = await invoke(RUN_TOOL, { shell: "build", discard: runId!.id });
+	assert.equal(val(discarded).discarded, true);
+	assert.equal(await counter(counterFile), "w");
+	const after = await invoke(LIST_TOOL, {});
+	const last = (val(after) as { shells: { lastRun?: { discarded?: boolean } }[] }).shells[0]?.lastRun;
+	assert.equal(last?.discarded, true);
+	const runDir = join(remoteBase(ID_A), String(runId!.id));
+	assert.equal(existsSync(join(runDir, "output")), false);
+	assert.equal(existsSync(join(runDir, "status")), false);
+	assert.equal(existsSync(join(runDir, "claim")), true);
+	assert.equal(existsSync(join(runDir, "meta")), true);
+});
+
+it("keeps the idempotent claim after cleanup so a repeated old submission cannot run again", async () => {
+	const counterFile = join(dir, "claim-counter");
+	const first = await invoke(RUN_TOOL, { shell: "build", command: `printf c >> ${counterFile}; printf claim-once` });
+	assert.equal(val(first).exitCode, 0);
+	const runId = String(val(first).runId);
+	assert.equal(await counter(counterFile), "c");
+	const logged = await calls();
+	const main = [...logged]
+		.reverse()
+		.find(
+			(args) =>
+				args[0] === "--machine" &&
+				args[2] === "pane" &&
+				args[3] === "run" &&
+				String(args[5]).includes('eval "$(cat'),
+		);
+	assert.ok(main, "the original main script is in the call log");
+	const resubmit = await new Promise<number | null>((resolve) => {
+		const child = spawn(bin, ["--machine", ID_A, "pane", "run", "w1:p1", String(main[5])], { stdio: "ignore" });
+		child.on("exit", (code) => resolve(code));
+	});
+	assert.equal(resubmit, 0);
+	await new Promise((done) => setTimeout(done, 250));
+	assert.equal(await counter(counterFile), "c", "the retained claim refuses a duplicate old run");
+	const dirPath = join(remoteBase(ID_A), runId);
+	assert.equal(existsSync(join(dirPath, "claim")), true);
+});
+
+it("refuses cleanup for another target, old identity or path escape", async () => {
+	const currentHash = createHash("sha256").update(JSON.stringify(herdrPrefix())).digest("hex").slice(0, 24);
+	assert.doesNotThrow(() =>
+		assertCleanupTarget({ id: "run-abc", targetHash: currentHash, identity: "0123456789abcdef" }),
+	);
+	assert.throws(
+		() => assertCleanupTarget({ id: "../run-abc", targetHash: currentHash, identity: "0123456789abcdef" }),
+		/invalid run ID/,
+	);
+	assert.throws(
+		() => assertCleanupTarget({ id: "run-abc", targetHash: "0".repeat(24), identity: "0123456789abcdef" }),
+		/different Herdr target/,
+	);
+	assert.throws(() => assertCleanupTarget({ id: "run-abc", targetHash: currentHash }), /without a valid run identity/);
+});
+
+it("does not delete when remote meta identity is wrong, and never retries cleanup after a disconnect", async () => {
+	const cleanupCount = async () =>
+		(await calls()).filter(
+			(args) => args[2] === "pane" && args[3] === "run" && String(args[5]).includes("PIH_CLEAN_DONE_"),
+		).length;
+	const beforeTamper = await cleanupCount();
+	const tamperCounter = join(dir, "tamper-counter");
+	await setState({ tamperMeta: true });
+	const tampered = await invoke(RUN_TOOL, {
+		shell: "build",
+		command: `printf t >> ${tamperCounter}; printf tamper-ok`,
+	});
+	assert.equal(val(tampered).exitCode, 0);
+	assert.equal(val(tampered).output, "tamper-ok");
+	const tamperDir = join(remoteBase(ID_A), String(val(tampered).runId));
+	assert.equal(existsSync(join(tamperDir, "output")), true, "mismatched identity must keep remote output");
+	assert.equal(existsSync(join(tamperDir, "status")), true);
+	assert.equal(await readFile(join(tamperDir, "meta"), "utf8"), "tampered");
+	assert.equal((await cleanupCount()) - beforeTamper, 1, "a refused cleanup is not retried");
+
+	const beforeOffline = await cleanupCount();
+	const offlineCounter = join(dir, "offline-clean-counter");
+	await setState({ failCleanupBeforeExec: true });
+	const offline = await invoke(RUN_TOOL, {
+		shell: "build",
+		command: `printf o >> ${offlineCounter}; printf offline-clean-ok`,
+	});
+	assert.equal(val(offline).exitCode, 0);
+	assert.equal(val(offline).output, "offline-clean-ok");
+	const offlineDir = join(remoteBase(ID_A), String(val(offline).runId));
+	assert.equal(existsSync(join(offlineDir, "output")), true, "an unconfirmed cleanup keeps remote output");
+	assert.equal((await cleanupCount()) - beforeOffline, 1, "no blind retry after cleanup disconnect");
+});
+
+it("refuses cleanup through a symlinked run directory and keeps the real files", async () => {
+	const symlinkCounter = join(dir, "symlink-counter");
+	await setState({ symlinkRun: true });
+	const result = await invoke(RUN_TOOL, {
+		shell: "build",
+		command: `printf s >> ${symlinkCounter}; printf symlink-ok`,
+	});
+	assert.equal(val(result).exitCode, 0);
+	const runDir = join(remoteBase(ID_A), String(val(result).runId));
+	assert.equal(existsSync(join(`${runDir}.real`, "output")), true, "symlink cleanup must not delete the real output");
+	assert.equal(existsSync(join(`${runDir}.real`, "claim")), true);
+});
+

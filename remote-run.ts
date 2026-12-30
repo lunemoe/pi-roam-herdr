@@ -29,9 +29,11 @@ const HISTORY_LIMIT = 8;
 
 type RemoteState = "submitting" | "running" | "ready" | "completed" | "interrupted" | "exited" | "unknown";
 
-type RemoteRecord = {
+export type RemoteRecord = {
 	readonly id: string;
 	readonly command: string;
+	readonly targetHash: string;
+	readonly identity: string;
 	readonly conversation?: string;
 	readonly startedAt: number;
 	finishedAt?: number;
@@ -109,10 +111,14 @@ function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** A stable target identity hash from the active Herdr prefix; a cleanup never crosses targets. */
+function remoteTargetHash(): string {
+	return createHash("sha256").update(JSON.stringify(herdrPrefix())).digest("hex").slice(0, 24);
+}
+
 /** The deterministic private remote directory of one shell/run; no local path is ever sent as the working folder. */
 function remoteRunDirectory(runId: string): { readonly base: string; readonly run: string } {
-	const hash = createHash("sha256").update(JSON.stringify(herdrPrefix())).digest("hex").slice(0, 24);
-	const base = `/tmp/pi-roam-herdr-${hash}`;
+	const base = `/tmp/pi-roam-herdr-${remoteTargetHash()}`;
 	return { base, run: `${base}/${runId}` };
 }
 
@@ -215,6 +221,13 @@ async function waitOutput(pane: HerdrPane, token: string, timeoutMs: number): Pr
 	}
 }
 
+async function markerStatus(pane: HerdrPane, token: string, timeoutMs: number): Promise<string | undefined> {
+	if (!(await waitOutput(pane, token, timeoutMs))) return undefined;
+	const text = await readPane(pane, 80);
+	const matches = [...text.matchAll(new RegExp(`${escapeRegExp(token)}\\s+([A-Za-z0-9_-]+)`, "g"))];
+	return matches.at(-1)?.[1];
+}
+
 function parseCompletion(text: string, token: string): { exitCode: number; size: number } | undefined {
 	const match = [...text.matchAll(new RegExp(`${escapeRegExp(token)}\\s+(-?\\d+)\\s+(\\d+)`, "g"))].at(-1);
 	if (!match) return undefined;
@@ -254,15 +267,21 @@ async function uploadCommand(pane: HerdrPane, session: string, shell: string, re
 	const { base, run } = remoteRunDirectory(record.id);
 	const ack = randomBytes(8).toString("hex");
 	const prepValue = `${ack}-prep`;
-	const prepToken = `PIH_ACK_${prepValue}`;
+	const prepToken = `PIH_PREP_${prepValue}`;
+	const expected = `${record.targetHash}:${record.id}:${record.identity}`;
 	await sendLine(
 		pane,
 		session,
 		shell,
-		`umask 077; mkdir -p ${quote(base)} ${quote(run)} && chmod 700 ${quote(base)} ${quote(run)} && printf '%s%s\\n' 'PIH_ACK_' ${quote(prepValue)}`,
+		`umask 077; if [ -L ${quote(base)} ] || [ -L ${quote(run)} ] || [ -e ${quote(run)} ]; then printf '%s%s %s\\n' 'PIH_PREP_' ${quote(prepValue)} 'refused'; else mkdir -p ${quote(base)} ${quote(run)} && chmod 700 ${quote(base)} ${quote(run)} && printf '%s' ${quote(expected)} > ${quote(`${run}/meta`)} && printf '%s%s %s\\n' 'PIH_PREP_' ${quote(prepValue)} 'ok'; fi`,
 	);
-	if (!(await waitOutput(pane, prepToken, ACK_MS)))
+	const prepStatus = await markerStatus(pane, prepToken, ACK_MS);
+	if (prepStatus === undefined)
 		throw new Error("herdr: remote shell did not acknowledge preparation; the command was not started");
+	if (prepStatus !== "ok")
+		throw new Error(
+			"herdr: remote run directory already exists or is unsafe; refusing to overwrite another identity",
+		);
 	const encoded = Buffer.from(command, "utf8").toString("base64");
 	const chunks: string[] = [];
 	for (let index = 0; index < encoded.length; index += UPLOAD_CHARS)
@@ -427,6 +446,75 @@ export async function remoteLatestRunSummary(pane: HerdrPane) {
 	};
 }
 
+/** Rejects a cleanup for another target, an invalid run ID or an old record without its identity. */
+export type RemoteCleanupIdentity = { readonly id: string; readonly targetHash?: unknown; readonly identity?: unknown };
+export function assertCleanupTarget(record: RemoteCleanupIdentity): void {
+	if (typeof record.id !== "string" || !RUN_ID.test(record.id))
+		throw new Error("herdr: refusing remote cleanup with an invalid run ID");
+	if (typeof record.targetHash !== "string" || record.targetHash !== remoteTargetHash())
+		throw new Error("herdr: refusing remote cleanup for a different Herdr target or an old identity");
+	if (typeof record.identity !== "string" || !/^[a-f0-9]{16,64}$/.test(record.identity))
+		throw new Error("herdr: refusing remote cleanup without a valid run identity");
+}
+
+/** Removes only the confirmed run's output/uploads after local persistence; the atomic claim and meta stay. */
+export async function cleanupRemoteRun(
+	pane: HerdrPane,
+	session: string,
+	shell: string,
+	record: RemoteRecord,
+): Promise<void> {
+	assertCleanupTarget(record);
+	const { base, run } = remoteRunDirectory(record.id);
+	const qb = quote(base);
+	const qr = quote(run);
+	const nonce = randomBytes(8).toString("hex");
+	const token = `PIH_CLEAN_DONE_${nonce}`;
+	const expected = `${record.targetHash}:${record.id}:${record.identity}`;
+	const meta = quote(`${run}/meta`);
+	const files = [`${run}/output`, `${run}/status`, `${run}/cmd`, `${run}/decode.err`].map(quote).join(" ");
+	const chunks = `${quote(`${run}/c-`)}*`;
+	const line = [
+		`if [ -d ${qr} ] && [ ! -L ${qb} ] && [ ! -L ${qr} ] && [ -f ${meta} ] && [ ! -L ${meta} ] && [ "$(cat ${meta})" = ${quote(expected)} ]; then`,
+		`rm -f ${files} ${chunks};`,
+		`printf '%s%s %s\\n' 'PIH_CLEAN_DONE_' ${quote(nonce)} 'ok';`,
+		`else printf '%s%s %s\\n' 'PIH_CLEAN_DONE_' ${quote(nonce)} 'refused'; fi`,
+	].join(" ");
+	await sendLine(pane, session, shell, line);
+	const status = await markerStatus(pane, token, ACK_MS);
+	if (status === undefined)
+		throw new Error("herdr: remote cleanup was not confirmed; nothing was repeated or deleted by this plugin");
+	if (status !== "ok") throw new Error("herdr: remote cleanup refused the target identity; nothing was deleted");
+}
+
+async function persistAndFinish(
+	root: string,
+	pane: HerdrPane,
+	session: string,
+	shell: string,
+	record: RemoteRecord,
+	fetched: { readonly output: string; readonly skipped: number },
+): Promise<RunResult> {
+	let persisted = false;
+	try {
+		await archive(root, record, fetched.output, fetched.skipped);
+		persisted = true;
+	} catch {
+		persisted = false;
+	}
+	await release(root, record.id);
+	if (persisted) await cleanupRemoteRun(pane, session, shell, record).catch(() => {});
+	return {
+		runId: record.id,
+		exitCode: record.exitCode,
+		timedOut: false,
+		interrupted: record.exitCode === 130,
+		exited: false,
+		output: fetched.output,
+		skipped: fetched.skipped,
+	};
+}
+
 async function finishRuns(
 	root: string,
 	pane: HerdrPane,
@@ -451,17 +539,7 @@ async function finishRuns(
 	const fetched = await fetchOutput(pane, session, shell, record);
 	record.preview = truncateTail(fetched.output, PREVIEW_LIMIT).text;
 	record.skipped = fetched.skipped;
-	await archive(root, record, fetched.output, fetched.skipped).catch(() => {});
-	await release(root, record.id);
-	return {
-		runId: record.id,
-		exitCode: record.exitCode,
-		timedOut: false,
-		interrupted: record.exitCode === 130,
-		exited: false,
-		output: fetched.output,
-		skipped: fetched.skipped,
-	};
+	return persistAndFinish(root, pane, session, shell, record, fetched);
 }
 
 function timedOut(record: RemoteRecord): RunResult {
@@ -514,6 +592,8 @@ export async function remoteRunCommand(input: RemoteRunInput): Promise<RunResult
 				const record: RemoteRecord = {
 					id: runId,
 					command: command,
+					targetHash: remoteTargetHash(),
+					identity: randomBytes(8).toString("hex"),
 					...(conversation ? { conversation } : {}),
 					startedAt: Date.now(),
 					submitted: false,
@@ -557,17 +637,7 @@ export async function remoteRunCommand(input: RemoteRunInput): Promise<RunResult
 				const fetched = await fetchOutput(pane, session, shell, record);
 				record.preview = truncateTail(fetched.output, PREVIEW_LIMIT).text;
 				record.skipped = fetched.skipped;
-				await archive(root, record, fetched.output, fetched.skipped).catch(() => {});
-				await release(root, record.id);
-				return {
-					runId: record.id,
-					exitCode: record.exitCode,
-					timedOut: false,
-					interrupted: record.exitCode === 130,
-					exited: false,
-					output: fetched.output,
-					skipped: fetched.skipped,
-				};
+				return persistAndFinish(root, pane, session, shell, record, fetched);
 			}
 			throw new Error("herdr: remote run state is unknown; inspect the pane before retrying");
 		});
@@ -582,7 +652,7 @@ export async function remoteDiscardPending(
 	runId: string,
 	conversation: string | null,
 	withVerifiedShell: (commit: () => Promise<void>) => Promise<void>,
-) {
+): Promise<{ readonly record: RemoteRecord; readonly persisted: boolean }> {
 	if (!RUN_ID.test(runId)) throw new Error("Invalid Herdr run ID");
 	async function verify() {
 		await checkPrivateDirectory(root);
@@ -595,13 +665,23 @@ export async function remoteDiscardPending(
 		return record;
 	}
 	await verify();
+	let saved: RemoteRecord | undefined;
+	let persisted = false;
 	await withShellOpenLock(`remote-run/${root}`, () =>
 		withVerifiedShell(async () => {
 			const record = await verify();
-			await archive(root, record, record.preview ?? "", record.skipped ?? 0, true).catch(() => {});
+			saved = record;
+			try {
+				await archive(root, record, record.preview ?? "", record.skipped ?? 0, true);
+				persisted = true;
+			} catch {
+				persisted = false;
+			}
 			await release(root, record.id);
 		}),
 	);
+	if (!saved) throw new Error("herdr: remote discard did not confirm the run");
+	return { record: saved, persisted };
 }
 
 /** Removes the private local remote-run state of a shell whose pane is being closed. */

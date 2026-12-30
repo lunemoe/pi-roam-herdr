@@ -59,7 +59,8 @@
 		"test:page": "node scripts/test.mjs --page",
 		"test:reliability": "node scripts/check-reliability.mjs",
 		"test:remote-cli": "node scripts/check-remote-cli.mjs",
-		"test:remote-loopback": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-remote-loopback.mjs"
+		"test:remote-loopback": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-remote-loopback.mjs",
+		"test:remote-ssh": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-remote-ssh.mjs"
 	},
 	"repository": {
 		"type": "git",
