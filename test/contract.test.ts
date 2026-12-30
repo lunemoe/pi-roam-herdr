@@ -16,6 +16,8 @@ it("evolves the Herdr tools switches kind to version 3 with an off-by-default se
 	assert.equal(HerdrSwitchesOptions.version, 3);
 	assert.deepEqual(HerdrSwitchesOptions.empty, ["service"]);
 	assert.equal(HerdrSwitchesOptions.migrate, migrateSwitchesV3);
+	const seed = (HerdrToolsKind.info as { seed?: { input?: { disabled?: string[] } } }).seed;
+	assert.deepEqual(seed?.input?.disabled, ["service"]);
 	// Existing preferences survive migration; the new service switch starts off until explicitly enabled.
 	assert.deepEqual(migrateSwitches(["wait", "prompt", "manage"]), ["wait", "prompt", "manage"]);
 	assert.deepEqual(migrateSwitches(["delivery", "unknown", 3, null]), ["delivery"]);

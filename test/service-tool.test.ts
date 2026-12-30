@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -18,6 +18,10 @@ import { OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { TEST_MODEL_PROVIDER, testHarness, testServer } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { HerdrToolsKind } from "../contract.ts";
+import { releaseControl, takeControl } from "../control.ts";
+import { withHerdrTarget } from "../herdr-scope.ts";
+import { planPortPreviewClose } from "../pi-ports-worker.ts";
+import { mappedTarget } from "../remote-map.ts";
 import { serviceTool } from "../service-tool.ts";
 import {
 	clearServiceForward,
@@ -32,6 +36,13 @@ import {
 
 const exec = promisify(execFile);
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
+// The worker needs the built-in environments facet to hold This device with Work, as production workers do.
+// Resolve it through the installed package, also when this test runs from the test runner's staged plugin root.
+const ENVIRONMENTS = join(
+	dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-roam/v1/testing/register"))),
+	"../../../..",
+	"plugins/environments",
+);
 
 const runner: LaunchRunner = async (command, timeoutMs) => {
 	try {
@@ -197,6 +208,62 @@ if (args[0] === "api" && args[1] === "snapshot") {
 		assert.ok(String(huge.log).length <= 8000);
 		assert.equal(huge.truncated, true);
 		assert.ok(Number(huge.skipped) >= 4000);
+
+		// Common credentials and private paths are redacted while useful log lines and line breaks remain.
+		await writeFile(
+			logFile,
+			[
+				"normal service line",
+				"Authorization: Bearer dummy-token-abc",
+				"API_KEY=dummy-api-abc",
+				"DATABASE_PASSWORD='dummy-db-abc'",
+				"url https://user:dummy-url-abc@example.invalid/path",
+				"path /home/zero/private/file.js and /tmp/private-dir/file",
+				"mail dev@example.com",
+				"socket /home/zero/.config/herdr/herdr.sock",
+			].join("\n") + "\n",
+		);
+		const safe = parsed(await a.execute({ action: "log", id: record.id, lines: 20 }, {} as never, {} as never));
+		const safeLog = String(safe.log);
+		assert.equal(safe.redacted, true);
+		assert.equal(safeLog.split("\n").length, 8);
+		assert.match(safeLog, /normal service line/);
+		assert.doesNotMatch(
+			safeLog,
+			/dummy-token-abc|dummy-api-abc|dummy-db-abc|dummy-url-abc|\/home\/zero|dev@example\.com|herdr\.sock/,
+		);
+		assert.match(safeLog, /<credentials>@example\.invalid/);
+		assert.match(safeLog, /<redacted>/);
+
+		// Manual takeover of the service's shell pauses mutating actions but keeps read-only status/list available.
+		await takeControl({
+			pane_id: "w1:p1",
+			terminal_id: "term_a",
+			tokens: { pi_roam_session: sessionA, pi_roam_shell: "dev" },
+		} as never);
+		try {
+			for (const action of ["stop", "restart"] as const) {
+				await assert.rejects(
+					() => a.execute({ action, id: record.id }, {} as never, {} as never),
+					/manual control/,
+				);
+			}
+			await assert.rejects(
+				() => a.execute({ action: "start", id: record.id }, {} as never, {} as never),
+				/manual control/,
+			);
+			assert.equal(
+				parsed(await a.execute({ action: "status", id: record.id }, {} as never, {} as never)).service !==
+					undefined,
+				true,
+			);
+		} finally {
+			await releaseControl({
+				pane_id: "w1:p1",
+				terminal_id: "term_a",
+				tokens: { pi_roam_session: sessionA, pi_roam_shell: "dev" },
+			} as never);
+		}
 	} finally {
 		if (savedBin === undefined) delete process.env.PI_HERDR_BIN;
 		else process.env.PI_HERDR_BIN = savedBin;
@@ -204,6 +271,56 @@ if (args[0] === "api" && args[1] === "snapshot") {
 		await rm(rootB, { recursive: true, force: true });
 		await rm(dir, { recursive: true, force: true });
 	}
+});
+
+it("refuses the service tool for a remote target before touching services", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "svc-tool-remote-"));
+	try {
+		const remote = tool("tool-remote", dir);
+		await withHerdrTarget(mappedTarget("m-remote", "a".repeat(32)), async () => {
+			for (const args of [{ action: "list" }, { action: "status", id: "svc-0000000000000000" }] as const) {
+				await assert.rejects(() => remote.execute(args, {} as never, {} as never), /local Herdr shells only/);
+			}
+		});
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+it("plans Pi Ports preview closes only for the recorded private forward of this session", () => {
+	const session = "session-a";
+	const port = 4311;
+	const forward = (overrides: Record<string, unknown> = {}) =>
+		({
+			forward: "forward-1",
+			port,
+			name: "web",
+			public: false,
+			opened: { kind: "agent", session, conversation: "c1" },
+			url: null,
+			publicUrl: null,
+			...overrides,
+		}) as never;
+	assert.equal(planPortPreviewClose([forward()], session, port, "forward-1").kind, "close");
+	assert.equal(planPortPreviewClose([], session, port, "forward-1").kind, "none");
+	assert.equal(planPortPreviewClose([forward({ forward: "forward-2" })], session, port, "forward-1").kind, "refuse");
+	assert.equal(planPortPreviewClose([forward()], session, port, undefined).kind, "refuse");
+	assert.equal(
+		planPortPreviewClose(
+			[forward({ opened: { kind: "agent", session: "session-b", conversation: "c1" } })],
+			session,
+			port,
+			"forward-1",
+		).kind,
+		"refuse",
+	);
+	assert.equal(
+		planPortPreviewClose([forward({ opened: { kind: "person", person: "p1" } })], session, port, "forward-1").kind,
+		"refuse",
+	);
+	assert.equal(planPortPreviewClose([forward({ opened: null })], session, port, "forward-1").kind, "refuse");
+	assert.equal(planPortPreviewClose([forward({ public: true })], session, port, "forward-1").kind, "refuse");
+	assert.equal(planPortPreviewClose([forward({ port: port + 1 })], session, port, "forward-1").kind, "refuse");
 });
 
 it("is off by default, respects the Pi Ports agent switches, and runs list/log/stop from a real Pi worker", async () => {
@@ -229,7 +346,7 @@ it("is off by default, respects the Pi Ports agent switches, and runs list/log/s
 		}, context);
 		const harness = await testHarness(
 			server,
-			{ plugins: [ROOT], location: { machine: info.device, folder } as never },
+			{ plugins: [ROOT, ENVIRONMENTS], location: { machine: info.device, folder } as never },
 			context,
 		);
 		h = harness;
@@ -306,6 +423,40 @@ it("is off by default, respects the Pi Ports agent switches, and runs list/log/s
 		);
 		assert.equal(switchedOff.isError, true);
 		assert.match(switchedOff.text, /switched off/);
+
+		// With the Ports list switch off, the port-only close cannot verify the recorded forward and must refuse.
+		await setServiceForward(root, record.id, {
+			id: "abc123def456",
+			port,
+			name: "web",
+			public: false,
+			url: null,
+			publicUrl: null,
+			openedAt: Date.now(),
+		});
+		await server.host.root(async (ctx) => {
+			const ref = await ctx.get(PortsKind.contract, { workspace: info.pi, thing: info.portsThing });
+			await ref.switchTool!({ tool: "list", on: false }, ctx);
+		}, context);
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		const refusedClose = await ask(
+			`const r = await tools.zero__herdr__tools__service({ action: "preview-close", id: ${JSON.stringify(record.id)} }); return r;`,
+		);
+		assert.equal(refusedClose.isError, true);
+		assert.match(refusedClose.text, /list is switched off.*refusing to close/i);
+		assert.equal((await readServiceRecord(root, record.id)).forward?.id, "abc123def456");
+		// Re-enabled list sees no matching forward on the port: safe no-op clears only the local stale record.
+		await server.host.root(async (ctx) => {
+			const ref = await ctx.get(PortsKind.contract, { workspace: info.pi, thing: info.portsThing });
+			await ref.switchTool!({ tool: "list", on: true }, ctx);
+		}, context);
+		await new Promise((resolve) => setTimeout(resolve, 400));
+		const alreadyClosed = await ask(
+			`const r = await tools.zero__herdr__tools__service({ action: "preview-close", id: ${JSON.stringify(record.id)} }); return r;`,
+		);
+		assert.equal(alreadyClosed.isError, false, alreadyClosed.text);
+		assert.match(alreadyClosed.text, /"closed":false/);
+		assert.equal((await readServiceRecord(root, record.id)).forward, undefined);
 
 		const log = await ask(
 			`const r = await tools.zero__herdr__tools__service({ action: "log", id: ${JSON.stringify(record.id)}, lines: 5 }); return r;`,

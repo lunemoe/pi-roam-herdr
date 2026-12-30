@@ -11,7 +11,9 @@ import { conversationKey, type Location } from "@earendil-works/pi-roam/v1/harne
 import type { ConversationId } from "@earendil-works/pi-roam/v1/worker";
 import { type CodeModeTool, defineTool, type HarnessTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { herdrDetails, usedHerdr } from "./call-line.ts";
+import { assertAgentWrite, isControlError } from "./control.ts";
 import { errorText, HerdrError, type HerdrPane, herdrSnapshot, sharedSnapshot, shellsOf } from "./herdr-cli.ts";
+import { activeEnv, activeTarget } from "./herdr-scope.ts";
 import { sendPaneInput } from "./pane-input.ts";
 import { workerClosePortPreview, workerLocalDevice, workerOpenPortPreview } from "./pi-ports-worker.ts";
 import { runCommand, shellDirectory } from "./runner.ts";
@@ -63,8 +65,52 @@ function answer(value: JsonObject, text: string, details?: JsonObject) {
 }
 
 function localLinux(): void {
-	if (process.env.PI_HERDR_MACHINE?.trim()) fail("managed dev services are available for local Herdr shells only");
+	if (activeTarget()?.kind === "remote" || activeEnv().PI_HERDR_MACHINE?.trim())
+		fail("managed dev services are available for local Herdr shells only");
 	if (process.platform !== "linux") fail("managed dev services and verified ports require Linux /proc");
+}
+
+/** Refuses service lifecycle changes while a person holds manual control of the service's shell terminal. */
+async function assertServiceWrite(
+	session: string,
+	shell: string,
+	pane: { readonly pane_id: string; readonly terminal_id?: string },
+	action: string,
+): Promise<void> {
+	try {
+		await assertAgentWrite(
+			{
+				pane_id: pane.pane_id,
+				terminal_id: pane.terminal_id,
+				tokens: { pi_roam_session: session, pi_roam_shell: shell },
+			} as unknown as HerdrPane,
+			action,
+		);
+	} catch (error) {
+		if (isControlError(error)) throw error;
+		fail(errorText(error));
+	}
+}
+
+/** Redacts common credentials, private paths and addresses from a bounded log tail while keeping line breaks. */
+function redactLog(text: string): { readonly text: string; readonly changed: boolean } {
+	let out = "";
+	for (const char of text) {
+		const code = char.codePointAt(0) ?? 0;
+		out += code === 10 || code === 9 || (code >= 32 && code !== 127) ? char : " ";
+	}
+	const before = out;
+	out = out.replace(/\b(https?|ssh|wss?|ftp):\/\/[^/\s:@]+(?::[^/\s@]*)?@/gi, "$1://<credentials>@");
+	out = out.replace(/\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 <redacted>");
+	out = out.replace(
+		/\b([A-Za-z0-9_-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|password|passwd|secret|passphrase))\s*([:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s,;]+)/gi,
+		"$1$2<redacted>",
+	);
+	out = out.replace(/\b[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\b/g, "<user>@<host>");
+	out = out.replace(/(^|[\s"'(=,])((?:\/[^\s/:;,"'()]+)+\/herdr\.sock)\b/gm, "$1<herdr-socket>");
+	out = out.replace(/\/(?:home|Users)\/[^/\s:;,"'()]+/g, "~");
+	out = out.replace(/\/(?:tmp|var\/folders)\/[^\s:;,"'()]+/g, "<tmp>");
+	return { text: out, changed: out !== before };
 }
 
 /** The session's own live persistent shell pane (session token and shell name), fresh from Herdr. */
@@ -238,7 +284,8 @@ export function serviceTool(session: string, locationOf: ServiceLocationOf): Har
 			"service lifetime. Only this session's shells and services are reachable; cross-session access is refused. " +
 			"Previews are always private and use this session's own Pi Ports agent permission and switches (no owner " +
 			"bypass, no public forwarding); they also need Pi signed in to Radius with remote access. Logs are bounded " +
-			"and may contain secrets; answers omit command lines and environment.",
+			"and common credentials are redacted, but may still contain sensitive data; answers omit command lines, " +
+			"environment and are available only for local Linux shells (remote targets are refused).",
 		parameters: obj({
 			action: described(
 				oneOf("list", "status", "start", "stop", "restart", "log", "preview-open", "preview-close"),
@@ -302,7 +349,7 @@ export function serviceTool(session: string, locationOf: ServiceLocationOf): Har
 						fail("unknown dev service action");
 				}
 			} catch (error) {
-				if (error instanceof HerdrError) throw error;
+				if (error instanceof HerdrError || isControlError(error)) throw error;
 				fail(errorText(error));
 			}
 		},
@@ -377,10 +424,17 @@ async function startAction(
 			if (before.state === "running" || before.state === "starting" || before.state === "unhealthy")
 				fail("the service is already running; use restart or stop");
 			if (before.state === "unknown") fail(before.reason ?? "cannot verify the service process");
+			await assertServiceWrite(
+				session,
+				record.shell,
+				{ pane_id: record.pane, terminal_id: record.terminal },
+				"start dev service",
+			);
 			const pane = await freshShell(session, record.shell);
 			if (pane.terminal_id !== record.terminal)
 				fail("the original Herdr shell is gone; start a new service in a live shell");
 			await requireIdleShell(pane.pane_id);
+			await assertServiceWrite(session, record.shell, pane, "start dev service");
 			const { record: next, view } = await launchService(root, record, shellRunner(pane, session, record.shell), {
 				waitMs: 5000,
 			}).catch(async (error) => {
@@ -406,6 +460,7 @@ async function startAction(
 	return locked(root, async () => {
 		const pane = await freshShell(session, shell);
 		await requireIdleShell(pane.pane_id);
+		await assertServiceWrite(session, shell, pane, "start dev service");
 		const cwd = await resolveCwd(args.cwd, pane, api, context, locationOf, session);
 		const identity: ServiceIdentity = {
 			session,
@@ -434,6 +489,12 @@ async function stopAction(session: string, id: string) {
 	if (root === undefined) fail(`no dev service ${id} in this session`);
 	return locked(root, async () => {
 		const record = await ownedRecord(root, session, id);
+		await assertServiceWrite(
+			session,
+			record.shell,
+			{ pane_id: record.pane, terminal_id: record.terminal },
+			"stop dev service",
+		);
 		const view = await stopService(root, record);
 		const fresh = await readServiceRecord(root, id);
 		const attached = await withAttachment(fresh, view);
@@ -446,10 +507,17 @@ async function restartAction(session: string, id: string) {
 	if (root === undefined) fail(`no dev service ${id} in this session`);
 	return locked(root, async () => {
 		const record = await ownedRecord(root, session, id);
+		await assertServiceWrite(
+			session,
+			record.shell,
+			{ pane_id: record.pane, terminal_id: record.terminal },
+			"restart dev service",
+		);
 		const pane = await freshShell(session, record.shell);
 		if (pane.terminal_id !== record.terminal)
 			fail("the original Herdr shell is gone; start a new service in a live shell");
 		await requireIdleShell(pane.pane_id);
+		await assertServiceWrite(session, record.shell, pane, "restart dev service");
 		const { record: next, view } = await restartService(root, record, shellRunner(pane, session, record.shell), {
 			waitMs: 5000,
 		}).catch(async (error) => {
@@ -473,16 +541,18 @@ async function logAction(session: string, id: string, askedLines?: number) {
 	const selected = all.slice(Math.max(0, all.length - lines)).join("\n");
 	const bounded = truncateTail(selected, LOG_LIMIT);
 	const skipped = Math.max(0, raw.log.length + raw.skipped - bounded.text.length);
+	const redacted = redactLog(bounded.text);
 	const value: JsonObject = {
 		id: record.id,
 		name: record.name,
 		shell: record.shell,
-		log: bounded.text,
+		log: redacted.text,
 		lines,
 		truncated: skipped > 0,
 		skipped,
+		redacted: redacted.changed,
 	};
-	return answer(value, bounded.text === "" ? "(no log output)" : bounded.text, detailsOf(record));
+	return answer(value, redacted.text === "" ? "(no log output)" : redacted.text, detailsOf(record));
 }
 
 function checkPort(value: unknown): number {

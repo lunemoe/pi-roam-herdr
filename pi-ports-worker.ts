@@ -121,8 +121,58 @@ export async function workerOpenPortPreview(
 }
 
 /**
- * Closes the private preview of `port` as the session's agents. When the list switch is on, checks that the forward is
- * still the one this service recorded before closing; answers whether Pi Ports had a forward at all.
+ * Decides whether Pi Ports' port-based `closePort` may close a forward for `port`. The close method only names the
+ * port, so the forward must still be exactly the recorded private agent forward opened for this session; an absent
+ * list check, an expired/recreated forward, or an owner/public forward is refused instead of closing by port alone.
+ */
+export type PortClosePlan =
+	| { readonly kind: "close"; readonly forward: Forward }
+	| { readonly kind: "none" }
+	| { readonly kind: "refuse"; readonly message: string };
+
+export function planPortPreviewClose(
+	forwards: readonly Forward[],
+	session: string,
+	port: number,
+	recordedForwardId: string | undefined,
+): PortClosePlan {
+	if (typeof recordedForwardId !== "string" || recordedForwardId === "")
+		return {
+			kind: "refuse",
+			message: "No recorded Pi Ports forward identity is available; refusing to close by port alone.",
+		};
+	const found = forwards.find((forward) => forward.forward === recordedForwardId);
+	if (found === undefined) {
+		const other = forwards.find((forward) => forward.port === port);
+		if (other !== undefined)
+			return {
+				kind: "refuse",
+				message: "The forward for this port was changed outside this service; manage it in Port forwards settings.",
+			};
+		return { kind: "none" };
+	}
+	if (found.port !== port)
+		return {
+			kind: "refuse",
+			message: "The recorded forward is no longer on this service's port; manage it in Port forwards settings.",
+		};
+	if (found.public)
+		return {
+			kind: "refuse",
+			message: "The recorded forward was made public outside this service; manage it in Port forwards settings.",
+		};
+	if (found.opened?.kind !== "agent" || String(found.opened.session) !== session)
+		return {
+			kind: "refuse",
+			message: "The recorded forward does not belong to this session; refusing to close it.",
+		};
+	return { kind: "close", forward: found };
+}
+
+/**
+ * Closes the private preview of `port` as the session's agents. Pi Ports' agent close names only the port, so closing
+ * requires the list switch and a live forward that is still the recorded private forward opened by this session;
+ * otherwise it refuses instead of risking another session's or a manual forward.
  */
 export async function workerClosePortPreview(
 	context: Context,
@@ -133,15 +183,19 @@ export async function workerClosePortPreview(
 ): Promise<{ readonly closed: Forward | null }> {
 	return withPortUse(context, session, async ({ use, ctx, off }) => {
 		if (off.includes("close")) throw new Error("Pi Ports close is switched off for agents here.");
-		if (!off.includes("list")) {
-			const current = await use.forwardsOn({ machine }, ctx);
-			const found = current.forwards.find((forward) => forward.port === port);
-			if (found === undefined) return { closed: null };
-			if (recordedForwardId !== undefined && found.forward !== recordedForwardId)
-				throw new Error(
-					"The forward for this port was changed outside this service; manage it in Port forwards settings.",
-				);
-		}
-		return { closed: await use.closePort({ machine, port }, ctx) };
+		if (off.includes("list"))
+			throw new Error(
+				"Pi Ports list is switched off for agents here; cannot verify which forward belongs to this service, refusing to close it.",
+			);
+		if (typeof recordedForwardId !== "string" || recordedForwardId === "")
+			throw new Error("No recorded Pi Ports forward identity is available; refusing to close by port alone.");
+		const current = await use.forwardsOn({ machine }, ctx);
+		const plan = planPortPreviewClose(current.forwards, session, port, recordedForwardId);
+		if (plan.kind === "refuse") throw new Error(plan.message);
+		if (plan.kind === "none") return { closed: null };
+		const closed = await use.closePort({ machine, port }, ctx);
+		if (closed !== null && closed.forward !== plan.forward.forward)
+			throw new Error("Pi Ports closed a different forward than the recorded one; inspect Port forwards settings.");
+		return { closed };
 	});
 }
