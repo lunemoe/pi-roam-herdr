@@ -501,10 +501,10 @@ export class IsolatedEnvironment {
 		}, BACKGROUND_CONTEXT);
 	}
 
-	async entries(session) {
+	async entries(session, limit = 20) {
 		return this.client.root(async (ctx) => {
 			const conv = await ctx.get(AgentConversation, { session, conversation: ROOT_CONVERSATION });
-			return conv.entries({ order: "descending", limit: 20 }, ctx);
+			return conv.entries({ order: "descending", limit }, ctx);
 		}, BACKGROUND_CONTEXT);
 	}
 

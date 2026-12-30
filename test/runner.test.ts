@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -527,4 +527,59 @@ it("preserves a job on stale collection and supports discard with history off", 
 	await discardPending(root, first.runId, "1", (commit) => commit());
 	assert.deepEqual(await readdir(root), []);
 	assert.equal((await run("echo resumed")).output, "resumed\n");
+});
+
+it("bounds running output in rolling chunks and marks truncation while keeping the exact tail", async (t) => {
+	const { run, root, pane } = await shell(t, { pane: true });
+	assert.ok(pane);
+	const gate = join(root, "finish-output");
+	const command = [
+		`${JSON.stringify(process.execPath)} -e 'process.stdout.write("界🧪".repeat(400000)); process.stdout.write("MID")'`,
+		`while [ ! -e '${gate.replaceAll("'", "'\\''")}' ]; do sleep 0.02; done`,
+		"printf 'END'",
+	].join("; ");
+	// 400000 * 3 UTF-16 units + "MID" + "END"; raw UTF-8 bytes exceed the 1 MiB retention cap.
+	const partial = await run(command, 800);
+	assert.equal(partial.timedOut, true);
+	assert.equal(partial.truncated, true);
+	assert.equal(partial.output.isWellFormed(), true);
+	assert.equal(partial.skipped + partial.output.length, 1200003);
+	const dir = join(root, partial.runId);
+	const names = await readdir(dir);
+	assert.ok(names.includes("sink.mjs"));
+	assert.equal(names.includes("output"), false);
+	const chunks = join(dir, "chunks");
+	const chunkFiles = await readdir(chunks);
+	let retainedBytes = 0;
+	for (const name of chunkFiles) retainedBytes += (await stat(join(chunks, name))).size;
+	assert.ok(retainedBytes <= 1024 * 1024, "rolling retention stays within the 1 MiB bound: " + retainedBytes);
+	assert.ok(chunkFiles.length <= 16, "rolling retention uses a bounded number of chunk files");
+	let preview: Awaited<ReturnType<typeof recentRuns>>[number] | undefined;
+	for (let i = 0; i < 40; i += 1) {
+		preview = (await recentRuns(pane)).find((row) => row.id === partial.runId);
+		if (preview?.output.endsWith("MID")) break;
+		await delay(25);
+	}
+	assert.ok(preview);
+	assert.equal(preview.truncated, true);
+	assert.ok(preview.output.endsWith("MID"));
+	assert.equal(preview.output.isWellFormed(), true);
+	assert.ok(Buffer.byteLength(preview.output, "utf8") <= 12000);
+	await writeFile(gate, "");
+	const done = await run(undefined, 5000);
+	assert.equal(done.exitCode, 0);
+	assert.equal(done.truncated, true);
+	assert.equal(done.output.isWellFormed(), true);
+	assert.ok(done.output.endsWith("MIDEND"));
+	assert.equal(done.skipped + done.output.length, 1200006);
+	await rm(gate, { force: true });
+	assert.deepEqual(await readdir(root), ["history.json"]);
+	const [record] = JSON.parse(await readFile(join(root, "history.json"), "utf8"));
+	assert.equal(record.id, done.runId);
+	assert.equal(record.truncated, true);
+	assert.ok(record.output.endsWith("MIDEND"));
+	const archivedBytes = Buffer.byteLength(record.output, "utf8");
+	assert.ok(archivedBytes <= 12000);
+	// Raw bytes: 400000 * 7 + "MID" + "END" = 2800006. The archived preview skips every omitted raw byte.
+	assert.equal(record.skipped, 2800006 - archivedBytes);
 });

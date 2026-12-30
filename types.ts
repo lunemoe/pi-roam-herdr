@@ -111,6 +111,8 @@ export type RunInfo = {
 	readonly exitCode: number | null;
 	readonly output: string;
 	readonly skipped: number;
+	/** True when earlier output exceeded the bounded retention cap (or capture ended incomplete) and was omitted. */
+	readonly truncated?: boolean;
 	/** Git state observed when the run was archived; absent in older history records. */
 	readonly git?: GitEvidence;
 };

@@ -71,6 +71,7 @@ import {
 	shellDirectory,
 	shellKey,
 	shellStateDirectory,
+	stopShellSinks,
 } from "./runner.ts";
 import { scopedSnapshot } from "./scope.ts";
 import { localServerStatus, readAutoStart, startLocalHerdrServer } from "./server-start.ts";
@@ -413,14 +414,15 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 		subject: herdrSubject,
 		description:
 			"Run a command line in one of this session's persistent shells (bash, zsh or sh syntax) and answer " +
-			"{ shell, runId, exitCode, timedOut, interrupted, exited, output, skipped }. runId names this run (as list's " +
-			"lastRun does); the command runs in the shell itself, so cd, export and " +
+			"{ shell, runId, exitCode, timedOut, interrupted, exited, output, skipped, truncated? }. runId names this run " +
+			"(as list's lastRun does); the command runs in the shell itself, so cd, export and " +
 			"variables persist for later calls, and its stdout and stderr are captured to a file, not the screen: the " +
 			"answer is the real output (ANSI stripped, at most its last 64K characters; skipped counts those left " +
-			"out). exitCode is the command's own ($?), null on timeout or missing status. Works on local shells and explicitly mapped remote Pi machines; wake is local-only. For REPLs, editors, ssh or anything that needs " +
+			"out). For new local runs, running output keeps only the newest 1 MiB on disk; earlier output is dropped, " +
+			"counted in skipped, and marks truncated: true. exitCode is the command's own ($?), null on timeout or missing status. Works on local shells and explicitly mapped remote Pi machines; wake is local-only. For REPLs, editors, ssh or anything that needs " +
 			"the terminal, use send instead. Refused while another program is in front of the shell. " +
 			"For a read-only check, supply preview with a run ID from list({recent:true}) instead of command or timeout. " +
-			"This answers {shell,runId,state,command,cwd?,startedAt,finishedAt?,exitCode,output,skipped} with the latest 12,000 bytes of output. " +
+			"This answers {shell,runId,state,command,cwd?,startedAt,finishedAt?,exitCode,output,skipped,truncated?} with the latest 12,000 bytes of output. " +
 			"A preview never collects a job. After a timeout, pass collect:runId to wait for that exact result. " +
 			"Without an ID only the originating conversation can collect. To give up your own finished result, call " +
 			"run({shell,discard:runId}) separately before a new command. A retained preview may remain.",
@@ -496,7 +498,18 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 					fail("preview cannot be combined with command or timeout");
 				const run = (await recentRuns(pane)).find((item) => item.id === preview);
 				if (!run) fail(`no retained preview for ${preview} in shell "${shell}"`);
-				const { id, state, exitCode, startedAt, finishedAt, cwd, command: script, output, skipped } = run;
+				const {
+					id,
+					state,
+					exitCode,
+					startedAt,
+					finishedAt,
+					cwd,
+					command: script,
+					output,
+					skipped,
+					truncated,
+				} = run;
 				const value = {
 					shell,
 					runId: id,
@@ -509,6 +522,7 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 					exitCode,
 					output,
 					skipped,
+					...(truncated ? { truncated: true } : {}),
 				};
 				const details = herdrDetails(pane, shell);
 				return answer(value, JSON.stringify(value), {
@@ -588,9 +602,12 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 							? "Interrupted without an exit code"
 							: `Interrupted (exit code ${result.exitCode})`
 						: `Exit code ${result.exitCode}`;
+			const boundedNote = result.truncated
+				? `Output was truncated to its bounded retention tail; earlier output was omitted (skipped ${result.skipped} characters counted).\n`
+				: "";
 			return answer(
 				{ shell, ...result, ...(wake && result.timedOut ? { watching } : {}) },
-				`${wake && result.timedOut ? (watching ? "Completion wake scheduled. " : "Wake unavailable. ") : ""}${head} in shell "${shell}" (${result.runId}).\n${result.output}`,
+				`${wake && result.timedOut ? (watching ? "Completion wake scheduled. " : "Wake unavailable. ") : ""}${boundedNote}${head} in shell "${shell}" (${result.runId}).\n${result.output}`,
 				herdrDetails(pane, shell, result),
 			);
 		},
@@ -791,7 +808,9 @@ function closeTool(session: string): HarnessTool {
 					await herdr(["pane", "close", pane.pane_id]);
 					await releaseControl(pane).catch(() => {});
 					await clearRemoteState(pane);
-					await rm(shellStateDirectory(pane), { recursive: true, force: true });
+					const root = shellStateDirectory(pane);
+					await stopShellSinks(root).catch(() => {});
+					await rm(root, { recursive: true, force: true });
 				},
 			);
 			return answer({ closed: shell, pane: pane.pane_id }, `Closed shell "${shell}" (Herdr pane ${pane.pane_id}).`);

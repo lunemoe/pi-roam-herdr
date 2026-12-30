@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 
 const MARKER = /PROBE:([a-zA-Z0-9_-]+)/;
+const WAKE = /Herdr job (run-[a-zA-Z0-9]+)/;
 
 function textOf(content) {
 	if (typeof content === "string") return content;
@@ -15,8 +16,12 @@ function textOf(content) {
 export class ScriptedModel {
 	#server;
 	#resolvers = new Map();
+	#wakeResolvers = new Map();
 	plans = new Map();
 	results = new Map();
+	wakePlans = new Map();
+	wakeResults = new Map();
+	wakeEvents = [];
 	requestCount = 0;
 	trace = [];
 
@@ -42,6 +47,37 @@ export class ScriptedModel {
 
 	plan(marker, steps) {
 		this.plans.set(marker, Array.isArray(steps) ? steps : [steps]);
+	}
+
+	wakePlan(runId, steps) {
+		this.wakePlans.set(runId, Array.isArray(steps) ? steps : [steps]);
+	}
+
+	waitWakeResult(runId, timeoutMs = 120000) {
+		if (this.wakeResults.has(runId)) return Promise.resolve(this.wakeResults.get(runId));
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				this.#wakeResolvers.delete(runId);
+				reject(
+					new Error(
+						`scripted model: no wake result for ${runId}; events ${JSON.stringify(this.wakeEvents)} trace ${JSON.stringify(this.trace.slice(-8))}`,
+					),
+				);
+			}, timeoutMs);
+			this.#wakeResolvers.set(runId, (text) => {
+				clearTimeout(timer);
+				resolve(text);
+			});
+		});
+	}
+
+	#recordWakeResult(runId, text) {
+		this.wakeResults.set(runId, text);
+		const resolve = this.#wakeResolvers.get(runId);
+		if (resolve) {
+			this.#wakeResolvers.delete(runId);
+			resolve(text);
+		}
 	}
 
 	result(marker) {
@@ -100,23 +136,31 @@ export class ScriptedModel {
 		const messages = Array.isArray(body.messages) ? body.messages : [];
 		let userIndex = -1;
 		let marker = null;
+		let wakeRunId = null;
 		for (let i = messages.length - 1; i >= 0; i -= 1) {
 			if (messages[i]?.role !== "user") continue;
 			userIndex = i;
-			marker = MARKER.exec(textOf(messages[i].content))?.[1] ?? null;
+			const said = textOf(messages[i].content);
+			marker = MARKER.exec(said)?.[1] ?? null;
+			if (!marker) wakeRunId = WAKE.exec(said)?.[1] ?? null;
 			break;
 		}
 		const after = userIndex === -1 ? [] : messages.slice(userIndex + 1);
 		const toolMessage = after.filter((message) => message?.role === "tool").at(-1);
-		if (toolMessage && marker) this.#recordResult(marker, textOf(toolMessage.content));
 		const toolTurns = after.filter(
 			(message) =>
 				message?.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.length > 0,
 		).length;
-		const plan = marker ? this.plans.get(marker) : undefined;
+		if (toolMessage && marker) this.#recordResult(marker, textOf(toolMessage.content));
+		if (wakeRunId) {
+			if (toolTurns === 0) this.wakeEvents.push({ request: this.requestCount, runId: wakeRunId, at: Date.now() });
+			else if (toolMessage) this.#recordWakeResult(wakeRunId, textOf(toolMessage.content));
+		}
+		const plan = marker ? this.plans.get(marker) : wakeRunId ? this.wakePlans.get(wakeRunId) : undefined;
 		this.trace.push({
 			request: this.requestCount,
 			marker,
+			wakeRunId,
 			toolTurns,
 			planned: plan?.length ?? 0,
 		});
@@ -158,7 +202,8 @@ export class ScriptedModel {
 			});
 			send({}, "tool_calls", { usage: { prompt_tokens: 8, completion_tokens: 8, total_tokens: 16 } });
 		} else {
-			send({ role: "assistant", content: `done:${marker ?? "none"}` });
+			const final = marker ? `done:${marker}` : wakeRunId ? `wake-done:${wakeRunId}` : "done:none";
+			send({ role: "assistant", content: final });
 			send({}, "stop", { usage: { prompt_tokens: 8, completion_tokens: 1, total_tokens: 9 } });
 		}
 		res.write("data: [DONE]\n\n");

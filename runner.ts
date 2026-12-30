@@ -1,9 +1,27 @@
 // A worker owns one Pi session. Keep shell bookkeeping private and independent of scrollback.
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { link, lstat, mkdtemp, open, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+	chmod,
+	type FileHandle,
+	link,
+	lstat,
+	mkdir,
+	mkdtemp,
+	open,
+	readdir,
+	readFile,
+	readlink,
+	rename,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 import { captureGit } from "./git-state.ts";
 import type { HerdrPane } from "./herdr-cli.ts";
 import { activeEnv } from "./herdr-scope.ts";
@@ -22,8 +40,12 @@ import type { RunInfo } from "./types.ts";
 
 export { shellKey, shellStateDirectory, ensureShellDirectory };
 const active = new Set<string>();
+const readers = new Map<string, FileHandle>();
 const LIMIT = 64_000;
+const OUTPUT_RETENTION_BYTES = 1024 * 1024;
+const OUTPUT_SEGMENT_BYTES = 128 * 1024;
 const RUN_ID = /^run-[a-zA-Z0-9]{1,64}$/;
+const execFileAsync = promisify(execFile);
 
 // Only writers holding the run lock may release or archive pending launches.
 export const shellDirectory = ensureShellDirectory;
@@ -33,10 +55,250 @@ function quote(path: string) {
 	return `'${path.replaceAll("'", "'\\''")}'`;
 }
 
+/**
+ * The output sink is a small Node process started in a detached subshell by the interactive shell itself, so it
+ * survives Pi worker/server restarts with the Herdr terminal. It drains the command's FIFO into bounded rolling chunk
+ * files and publishes an atomic manifest (exact retained/dropped UTF-16 units and UTF-8 bytes).
+ */
+const OUTPUT_SINK_SOURCE = `// Bounded output sink: reads a FIFO, keeps a byte/UTF-16 bounded tail in rolling chunk files,
+// and publishes an atomic manifest for readers while the command keeps running.
+import { closeSync, constants, existsSync, mkdirSync, openSync, read, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
+
+const dir = process.argv[2];
+const cap = Math.max(64 * 1024, Number(process.argv[3]) || 1024 * 1024);
+const segment = Math.max(8 * 1024, Math.min(Number(process.argv[4]) || 128 * 1024, cap / 2));
+const chunksDir = join(dir, "chunks");
+const manifestPath = join(dir, "sink.json");
+const manifest = {
+	version: 1,
+	capBytes: cap,
+	segmentBytes: segment,
+	chunks: [],
+	retainedBytes: 0,
+	retainedUnits: 0,
+	totalBytes: 0,
+	totalUnits: 0,
+	droppedBytes: 0,
+	droppedUnits: 0,
+	complete: false,
+	error: null,
+};
+let sequence = 0;
+let manifestSequence = 0;
+let active = null;
+let activeFd = null;
+let timer = null;
+let lastFlush = 0;
+let droppedFiles = [];
+let finished = false;
+let fd = -1;
+let doneSeenAt = 0;
+
+function writeManifest(final = false) {
+	if (timer) {
+		clearTimeout(timer);
+		timer = null;
+	}
+	lastFlush = Date.now();
+	if (final) manifest.complete = true;
+	const temp = join(dir, "sink-" + process.pid + "-" + manifestSequence++ + ".tmp");
+	writeFileSync(temp, JSON.stringify(manifest), { mode: 0o600 });
+	renameSync(temp, manifestPath);
+	for (const name of droppedFiles.splice(0)) {
+		try {
+			unlinkSync(join(chunksDir, name));
+		} catch {}
+	}
+}
+
+function soon() {
+	if (timer || finished) return;
+	const now = Date.now();
+	if (now - lastFlush >= 25) {
+		try {
+			writeManifest();
+		} catch (error) {
+			fail(error);
+		}
+		return;
+	}
+	timer = setTimeout(() => {
+		timer = null;
+		try {
+			writeManifest();
+		} catch (error) {
+			fail(error);
+		}
+	}, 25);
+}
+
+function fail(error) {
+	if (finished) return;
+	finished = true;
+	try {
+		manifest.error = String((error && error.message) || error);
+		if (activeFd !== null) {
+			closeSync(activeFd);
+			activeFd = null;
+		}
+		if (fd >= 0) {
+			closeSync(fd);
+			fd = -1;
+		}
+		active = null;
+		writeManifest(true);
+	} catch {}
+	process.exitCode = 1;
+}
+
+function ensureActive() {
+	if (active) return;
+	const entry = { name: "chunk-" + String(sequence++).padStart(8, "0"), bytes: 0, units: 0 };
+	activeFd = openSync(join(chunksDir, entry.name), "w", 0o600);
+	active = entry;
+	manifest.chunks.push(entry);
+}
+
+function dropOld() {
+	let changed = false;
+	while (manifest.retainedBytes > cap && manifest.chunks.length > 0) {
+		if (manifest.chunks.length === 1 && manifest.chunks[0] === active) break;
+		const old = manifest.chunks.shift();
+		manifest.retainedBytes -= old.bytes;
+		manifest.retainedUnits -= old.units;
+		manifest.droppedBytes += old.bytes;
+		manifest.droppedUnits += old.units;
+		droppedFiles.push(old.name);
+		changed = true;
+	}
+	if (changed) writeManifest();
+}
+
+function append(text) {
+	if (!text || finished) return;
+	const buffer = Buffer.from(text, "utf8");
+	ensureActive();
+	writeSync(activeFd, buffer);
+	active.bytes += buffer.length;
+	active.units += text.length;
+	manifest.retainedBytes += buffer.length;
+	manifest.retainedUnits += text.length;
+	manifest.totalBytes += buffer.length;
+	manifest.totalUnits += text.length;
+	if (active.bytes >= segment) {
+		closeSync(activeFd);
+		activeFd = null;
+		active = null;
+		writeManifest();
+	}
+	dropOld();
+	soon();
+}
+
+function finish(error) {
+	if (finished) return;
+	try {
+		const tail = decoder.end();
+		if (tail) append(tail);
+	} catch {}
+	if (activeFd !== null) {
+		closeSync(activeFd);
+		activeFd = null;
+	}
+	if (fd >= 0) {
+		closeSync(fd);
+		fd = -1;
+	}
+	active = null;
+	if (error) fail(error);
+	else {
+		finished = true;
+		try {
+			writeManifest(true);
+		} catch (writeError) {
+			finished = false;
+			fail(writeError);
+		}
+	}
+}
+
+process.on("SIGINT", () => {});
+process.on("SIGHUP", () => {});
+process.on("SIGTSTP", () => {});
+process.on("SIGQUIT", () => {});
+
+const decoder = new StringDecoder("utf8");
+const donePath = join(dir, "command.done");
+const startedPath = join(dir, "started");
+try {
+	mkdirSync(chunksDir, { recursive: true, mode: 0o700 });
+	writeFileSync(join(dir, "sink.pid"), String(process.pid), { mode: 0o600 });
+	writeManifest();
+	fd = openSync(join(dir, "pipe"), constants.O_RDONLY | constants.O_NONBLOCK);
+	writeFileSync(join(dir, "sink.ready"), "1", { mode: 0o600 });
+} catch (error) {
+	fail(error);
+	process.exit();
+}
+const buffer = Buffer.alloc(64 * 1024);
+function pump() {
+	if (finished || fd < 0) return;
+	read(fd, buffer, 0, buffer.length, null, (error, bytesRead) => {
+		if (finished || fd < 0) return;
+		if (error) {
+			const code = error.code;
+			if (code === "EAGAIN" || code === "EWOULDBLOCK") {
+				if (existsSync(donePath)) {
+					if (!doneSeenAt) doneSeenAt = Date.now();
+					if (Date.now() - doneSeenAt >= 300) return finish(null);
+				} else doneSeenAt = 0;
+				setTimeout(pump, 10);
+				return;
+			}
+			finish(error);
+			return;
+		}
+		if (bytesRead > 0) {
+			doneSeenAt = 0;
+			try {
+				append(decoder.write(buffer.subarray(0, bytesRead)));
+			} catch (appendError) {
+				fail(appendError);
+				return;
+			}
+			setImmediate(pump);
+			return;
+		}
+		if (existsSync(startedPath)) return finish(null);
+		setTimeout(pump, 10);
+	});
+}
+pump();
+`;
+
+async function makeFifo(path: string) {
+	try {
+		await execFileAsync("mkfifo", ["-m", "600", path], { timeout: 5000 });
+	} catch (error) {
+		throw new Error(
+			`Herdr shell requires mkfifo for bounded output: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+	await chmod(path, 0o600);
+}
+
 /** Sourcing preserves cd, functions, exports, comments and multiline syntax. Only the file path is typed. */
 function runBlock(dir: string) {
 	const base = quote(dir);
-	return `{ command printf '%s\\n' "$$" > ${base}/started; command pwd > ${base}/cwd; . ${base}/command; } > ${base}/output 2>&1; command printf '%s\\n' "$?" > ${base}/status`;
+	const node = quote(process.execPath);
+	const sink = quote(join(dir, "sink.mjs"));
+	return [
+		`( ${node} ${sink} ${base} ${OUTPUT_RETENTION_BYTES} ${OUTPUT_SEGMENT_BYTES} </dev/null >${base}/sink.log 2>&1 & )`,
+		`{ command printf '%s\n' "$$" > ${base}/started; command pwd > ${base}/cwd; . ${base}/command; } > ${base}/pipe 2>&1`,
+		`__herdr_status=$?; command printf '%s\n' "$__herdr_status" > ${base}/status; command printf '1\n' > ${base}/command.done`,
+	].join("\n");
 }
 
 async function optional(path: string) {
@@ -66,9 +328,209 @@ async function returnedToTerminal(dir: string) {
 	return stderr === stdin || stderr.endsWith(`/blesh/${pid}.stderr`);
 }
 
-// Cache counts, never command output. Subsequent waits need only count the newly appended prefix.
+type SinkChunk = { readonly name: string; readonly bytes: number; readonly units: number };
+type SinkManifest = {
+	readonly version: number;
+	readonly capBytes: number;
+	readonly segmentBytes: number;
+	readonly chunks: readonly SinkChunk[];
+	readonly retainedBytes: number;
+	readonly retainedUnits: number;
+	readonly totalBytes: number;
+	readonly totalUnits: number;
+	readonly droppedBytes: number;
+	readonly droppedUnits: number;
+	readonly complete: boolean;
+	readonly error: string | null;
+};
+const SINK_CHUNK_NAME = /^chunk-\d{8,}$/;
+
+function validSinkManifest(value: unknown): value is SinkManifest {
+	if (value === null || typeof value !== "object") return false;
+	const manifest = value as Record<string, unknown>;
+	if (manifest.version !== 1) return false;
+	if (typeof manifest.capBytes !== "number" || typeof manifest.segmentBytes !== "number") return false;
+	for (const key of ["retainedBytes", "retainedUnits", "totalBytes", "totalUnits", "droppedBytes", "droppedUnits"]) {
+		if (!Number.isSafeInteger(manifest[key]) || (manifest[key] as number) < 0) return false;
+	}
+	if (typeof manifest.complete !== "boolean") return false;
+	if (manifest.error !== null && typeof manifest.error !== "string") return false;
+	if (!Array.isArray(manifest.chunks)) return false;
+	for (const raw of manifest.chunks) {
+		if (raw === null || typeof raw !== "object") return false;
+		const chunk = raw as Record<string, unknown>;
+		if (
+			typeof chunk.name !== "string" ||
+			!SINK_CHUNK_NAME.test(chunk.name) ||
+			!Number.isSafeInteger(chunk.bytes) ||
+			(chunk.bytes as number) < 0 ||
+			!Number.isSafeInteger(chunk.units) ||
+			(chunk.units as number) < 0
+		)
+			return false;
+	}
+	return true;
+}
+
+async function hasSink(dir: string) {
+	try {
+		return (await stat(join(dir, "sink.mjs"))).isFile();
+	} catch {
+		return false;
+	}
+}
+
+async function readSinkManifest(dir: string): Promise<SinkManifest | undefined> {
+	let raw: string;
+	try {
+		raw = await readFile(join(dir, "sink.json"), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		throw new Error("Herdr run output state is corrupt");
+	}
+	if (!validSinkManifest(parsed)) throw new Error("Herdr run output state is corrupt");
+	return parsed;
+}
+
+/** Read the retained chunks named by one manifest snapshot; retry when a concurrent drop removed an old chunk. */
+async function readSink(dir: string): Promise<{ readonly manifest: SinkManifest; readonly text: string } | undefined> {
+	if (!(await hasSink(dir))) return undefined;
+	for (let attempt = 0; attempt < 6; attempt += 1) {
+		let manifest: SinkManifest | undefined;
+		try {
+			manifest = await readSinkManifest(dir);
+		} catch (error) {
+			if (attempt === 5) throw error;
+			await delay(15);
+			continue;
+		}
+		if (!manifest) {
+			if (attempt < 5) {
+				await delay(15);
+				continue;
+			}
+			return undefined;
+		}
+		const buffers: Buffer[] = [];
+		let retry = false;
+		for (const chunk of manifest.chunks) {
+			let handle: FileHandle;
+			try {
+				handle = await open(join(dir, "chunks", chunk.name), "r");
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+					retry = true;
+					break;
+				}
+				throw error;
+			}
+			try {
+				const buffer = Buffer.alloc(chunk.bytes);
+				if (chunk.bytes > 0) {
+					const { bytesRead } = await handle.read(buffer, 0, chunk.bytes, 0);
+					if (bytesRead < chunk.bytes) {
+						retry = true;
+						break;
+					}
+				}
+				buffers.push(buffer);
+			} finally {
+				await handle.close();
+			}
+		}
+		if (retry) {
+			if (attempt < 5) {
+				await delay(15);
+				continue;
+			}
+			throw new Error("Herdr run output chunks are unavailable");
+		}
+		return { manifest, text: Buffer.concat(buffers).toString("utf8") };
+	}
+	return undefined;
+}
+
+async function waitSink(dir: string, timeoutMs = 1500) {
+	if (!(await hasSink(dir))) return;
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const manifest = await readSinkManifest(dir).catch(() => undefined);
+		if (manifest && (manifest.complete || manifest.error)) return;
+		if (Date.now() >= deadline) return;
+		await delay(20);
+	}
+}
+
+/** A timed-out collection still benefits from waiting briefly for the sink to start and flush what was written. */
+async function waitSinkReady(dir: string, timeoutMs = 500) {
+	if (!(await hasSink(dir))) return;
+	const ready = join(dir, "sink.ready");
+	const deadline = Date.now() + timeoutMs;
+	let exists = await stat(ready)
+		.then(() => true)
+		.catch(() => false);
+	while (!exists && Date.now() < deadline) {
+		await delay(10);
+		exists = await stat(ready)
+			.then(() => true)
+			.catch(() => false);
+	}
+	if (exists) await delay(20);
+}
+
+/** Stop a sink that outlived its run (for example a detached background child still holds the FIFO). */
+async function stopSink(dir: string) {
+	if (process.platform !== "linux") return;
+	const pid = (await optional(join(dir, "sink.pid"))).trim();
+	if (!/^[1-9]\d*$/.test(pid)) return;
+	const owns = async () => {
+		try {
+			return (await readFile(`/proc/${pid}/cmdline`)).toString("utf8").includes(join(dir, "sink.mjs"));
+		} catch {
+			return false;
+		}
+	};
+	if (!(await owns())) return;
+	try {
+		process.kill(Number(pid), "SIGTERM");
+	} catch {
+		return;
+	}
+	for (let i = 0; i < 5; i += 1) {
+		await delay(20);
+		if (!(await owns())) return;
+	}
+	try {
+		process.kill(Number(pid), "SIGKILL");
+	} catch {}
+}
+
+/** Stop any still-running output sinks under a shell's private state directory (used before deleting it). */
+export async function stopShellSinks(root: string) {
+	for (const entry of await readdir(root).catch(() => [] as string[])) {
+		if (!entry.startsWith("run-")) continue;
+		const dir = join(root, entry);
+		await closeReader(dir);
+		await stopSink(dir);
+	}
+}
+
+async function hasOutputArtifacts(dir: string) {
+	for (const name of ["output", "sink.json", "chunks"]) {
+		if (await stat(join(dir, name)).catch(() => undefined)) return true;
+	}
+	return false;
+}
+
+// Legacy direct-output reader for pending runs created before bounded output capture, or by older workers.
 const prefixes = new Map<string, { ino: number; offset: number; units: number }>();
-async function readOutput(dir: string) {
+async function readLegacyOutput(dir: string) {
 	const path = join(dir, "output");
 	const file = await open(path, "r").catch((error) => {
 		if (error.code !== "ENOENT") throw error;
@@ -112,8 +574,46 @@ async function readOutput(dir: string) {
 	}
 }
 
-// Read the tail directly so polling a long-running command costs a bounded amount of I/O.
+async function readOutput(
+	dir: string,
+	final = false,
+): Promise<{ output: string; skipped: number; truncated?: boolean }> {
+	const sink = await readSink(dir);
+	if (sink) {
+		const { manifest, text } = sink;
+		const kept = truncateTail(text, LIMIT);
+		const truncated = manifest.droppedUnits > 0 || Boolean(manifest.error) || (final && !manifest.complete);
+		return {
+			output: stripAnsi(kept.text).replace(/\r\n/g, "\n"),
+			skipped: manifest.droppedUnits + kept.skipped,
+			...(truncated ? { truncated: true } : {}),
+		};
+	}
+	return readLegacyOutput(dir);
+}
+
+// Read the retained tail directly so polling a long-running command costs a bounded amount of I/O.
 async function preview(dir: string) {
+	if (await hasSink(dir)) {
+		const doneStatus = await status(dir);
+		if (doneStatus !== null) await waitSink(dir, 1000);
+		const sink = await readSink(dir);
+		if (!sink) return { output: "", skipped: 0 };
+		const { manifest, text } = sink;
+		const full = Buffer.from(text, "utf8");
+		const length = Math.min(full.length, 12_000);
+		const start = full.length - length;
+		let offset = 0;
+		while (offset < length && (full[start + offset]! & 0xc0) === 0x80) offset++;
+		const returnedBytes = length - offset;
+		const truncated =
+			manifest.droppedBytes > 0 || Boolean(manifest.error) || (doneStatus !== null && !manifest.complete);
+		return {
+			output: stripAnsi(full.subarray(start + offset).toString("utf8")).replace(/\r\n/g, "\n"),
+			skipped: Math.max(0, manifest.totalBytes - returnedBytes),
+			...(truncated ? { truncated: true } : {}),
+		};
+	}
 	const file = await open(join(dir, "output"), "r").catch((error) => {
 		if (error.code !== "ENOENT") throw error;
 	});
@@ -160,10 +660,16 @@ async function ownsOutput(dir: string, pid: string) {
 			return false;
 		}
 	}
-	const output = await stat(join(dir, "output")).catch(() => undefined);
-	if (!output) return false;
-	const streams = await Promise.all([1, 2].map((fd) => stat(`/proc/${pid}/fd/${fd}`).catch(() => undefined)));
-	return streams.some((stream) => stream?.ino === output.ino && stream.dev === output.dev);
+	const streams = await Promise.all([1, 2].map((fd) => readlink(`/proc/${pid}/fd/${fd}`).catch(() => "")));
+	if (streams.some((target) => target === join(dir, "pipe"))) return true;
+	const targets = await Promise.all(["pipe", "output"].map((name) => stat(join(dir, name)).catch(() => undefined)));
+	const present = targets.filter((target): target is NonNullable<typeof target> => target !== undefined);
+	if (present.length === 0) return false;
+	const descriptors = await Promise.all([1, 2].map((fd) => stat(`/proc/${pid}/fd/${fd}`).catch(() => undefined)));
+	return descriptors.some(
+		(stream) =>
+			stream !== undefined && present.some((target) => stream.ino === target.ino && stream.dev === target.dev),
+	);
 }
 
 /** A status file, an unrelated PID or an old run id must never authorize terminal input. */
@@ -284,6 +790,7 @@ export async function latestRunSummary(pane: HerdrPane): Promise<OwnerSummary | 
 // Publish before removing pending. A reader sees either version and deduplicates by run id.
 async function archive(root: string, dir: string, ended?: "exited" | "interrupted", discarded = false) {
 	if (process.env.PI_HERDR_HISTORY === "0") return;
+	await waitSink(dir, 300);
 	const described = await describeRun(dir, ended ?? "completed");
 	const git = await captureGit(described.cwd).catch(
 		(): GitEvidence => ({ state: "unavailable", reason: "failed", observedAt: Date.now() }),
@@ -304,8 +811,36 @@ async function archive(root: string, dir: string, ended?: "exited" | "interrupte
 	}
 }
 
+async function closeReader(dir: string) {
+	const reader = readers.get(dir);
+	if (!reader) return;
+	readers.delete(dir);
+	await reader.close().catch(() => {});
+}
+
+/** The worker keeps a nonblocking reader open only until the sink reports its own read descriptor is ready. */
+async function watchReader(dir: string, reader: FileHandle) {
+	for (let i = 0; i < 100; i += 1) {
+		if (readers.get(dir) !== reader) return;
+		if (
+			await stat(join(dir, "sink.ready"))
+				.then(() => true)
+				.catch(() => false)
+		) {
+			if (readers.get(dir) === reader) {
+				readers.delete(dir);
+				await reader.close().catch(() => {});
+			}
+			return;
+		}
+		await delay(50);
+	}
+}
+
 async function release(root: string, dir: string) {
 	prefixes.delete(dir);
+	await closeReader(dir);
+	await stopSink(dir);
 	await rm(join(root, "pending"), { force: true });
 	await rm(dir, { recursive: true, force: true });
 }
@@ -316,11 +851,16 @@ async function start(root: string, command: string, submit: (line: string) => Pr
 	try {
 		await writeFile(join(dir, "command"), `${command.replaceAll("\r\n", "\n")}\n`, { mode: 0o600 });
 		if (conversation) await writeFile(join(dir, "conversation"), conversation, { mode: 0o600 });
+		await writeFile(join(dir, "sink.mjs"), OUTPUT_SINK_SOURCE, { mode: 0o600 });
+		await makeFifo(join(dir, "pipe"));
+		const reader = await open(join(dir, "pipe"), constants.O_RDONLY | constants.O_NONBLOCK);
+		readers.set(dir, reader);
 		await writeFile(join(dir, "launch"), `${runBlock(dir)}\n`, { mode: 0o600 });
 		// Publish a complete id or nothing, even if a worker dies during the write. Never overwrite another launch.
 		await writeFile(join(dir, "id"), basename(dir), { mode: 0o600 });
 		await link(join(dir, "id"), join(root, "pending"));
 	} catch (error) {
+		await closeReader(dir);
 		await rm(dir, { recursive: true, force: true });
 		throw error;
 	}
@@ -332,6 +872,8 @@ async function start(root: string, command: string, submit: (line: string) => Pr
 		if (isInputRejected(error)) await release(root, dir);
 		throw error;
 	}
+	const reader = readers.get(dir);
+	if (reader) void watchReader(dir, reader);
 	return dir;
 }
 
@@ -354,10 +896,7 @@ async function checkPrevious(root: string, id: string) {
 	if (
 		Date.now() - info.mtimeMs < START_GRACE ||
 		(await optional(join(dir, "started"))).trim() ||
-		(await stat(join(dir, "output")).then(
-			() => true,
-			(error) => error.code !== "ENOENT",
-		))
+		(await hasOutputArtifacts(dir))
 	)
 		throw new Error(`Herdr shell is busy or completion is unconfirmed. ${hint} Inspect the pane if needed.`);
 	await release(root, dir);
@@ -491,7 +1030,9 @@ async function collect(
 	const timedOut = exitCode === null && !interrupted && !exited;
 	// A queued collector must still own this terminal after waiting, before consuming even partial output.
 	if (!exited) await verifyCollection?.();
-	const output = await readOutput(dir);
+	if (timedOut) await waitSinkReady(dir);
+	else await waitSink(dir, interrupted && exitCode === null ? 150 : 1500);
+	const output = await readOutput(dir, !timedOut);
 	if (!timedOut) {
 		// A failed history write must never cause callers to repeat a completed command.
 		if (keepHistory)

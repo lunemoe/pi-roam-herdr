@@ -3,7 +3,7 @@
 // endpoint only triggers codemode tool calls for the test; it is not a hosted model and no model quality is claimed.
 //
 // Usage: node scripts/check-reliability.mjs [--only <scenario>]
-// Scenarios: server-restart, herdr-restart, session-isolation, client-conflicts, agent-stress.
+// Scenarios: server-restart, herdr-restart, session-isolation, client-conflicts, agent-stress, wake-restart, output-bound.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -15,7 +15,9 @@ import { scenarioClientConflicts } from "./reliability/client-conflicts.mjs";
 import { descendants, IsolatedEnvironment, ROOT_CONVERSATION, waitFor } from "./reliability/environment.mjs";
 import { scenarioSessionIsolation } from "./reliability/isolation.mjs";
 import { ScriptedModel } from "./reliability/model.mjs";
+import { scenarioOutputBound } from "./reliability/output.mjs";
 import { scenarioAgentStress } from "./reliability/stress.mjs";
+import { scenarioWake } from "./reliability/wake.mjs";
 
 const args = process.argv.slice(2);
 const onlyIndex = args.indexOf("--only");
@@ -51,6 +53,15 @@ function processAlive(pid) {
 	} catch {
 		return false;
 	}
+}
+
+async function sinkPidOf(env, runId) {
+	for (const name of await readdir(env.dirs.tmp).catch(() => [])) {
+		if (!name.startsWith("pi-herdr-")) continue;
+		const pid = (await readFile(join(env.dirs.tmp, name, runId, "sink.pid"), "utf8").catch(() => "")).trim();
+		if (pid) return pid;
+	}
+	return "";
 }
 
 async function scenarioServerRestart(model) {
@@ -312,6 +323,7 @@ async function scenarioHerdrRestart(model) {
 	let events;
 	let crashOrphans = [];
 	let crashShellPid;
+	let crashSinkPid;
 	try {
 		await env.start();
 		const session = await env.createSession("Herdr Restart");
@@ -483,11 +495,16 @@ return { runId: r.runId, timedOut: r.timedOut, output: r.output };`,
 		const crashRun = (await runStateRoots(env)).find((run) => run.id === crashRunId);
 		assert.ok(crashRun);
 		crashShellPid = crashRun.pid;
+		crashSinkPid = await sinkPidOf(env, crashRunId);
 		assert.equal(processAlive(crashShellPid), true);
+		assert.equal(processAlive(crashSinkPid), true, "bounded output sink is active before the crash");
 		events.events.length = 0;
 		crashOrphans = await env.stopHerdr("SIGKILL", { cleanupOrphans: false });
 		await events.wait("poll", "poll after Herdr crash");
 		const crashSurvived = processAlive(crashShellPid);
+		await delay(300);
+		const sinkAfterCrash = processAlive(crashSinkPid);
+		if (!crashSurvived) assert.equal(sinkAfterCrash, false, "sink exits when its shell writer is gone");
 		assert.equal(herdrRunning(env), false);
 		const crashOffline = await env.state();
 		assert.equal(crashOffline.ok, false);
@@ -521,6 +538,7 @@ return { shells: l.shells, oldError, pane: o.pane, output: r.output };`,
 			step: "Herdr crash boundary",
 			crashRunId,
 			orphanSurvived: crashSurvived,
+			sinkAfterCrash,
 			orphanPids: crashOrphans.length,
 		});
 		return evidence;
@@ -533,6 +551,14 @@ return { shells: l.shells, oldError, pane: o.pane, output: r.output };`,
 					process.kill(pid, "SIGKILL");
 				} catch {}
 			}
+		}
+		if (crashSinkPid) {
+			await waitFor(() => !processAlive(crashSinkPid), {
+				timeout: 1500,
+				interval: 50,
+				label: "crash sink exit",
+			}).catch(() => {});
+			if (processAlive(crashSinkPid)) killTree(crashSinkPid);
 		}
 		await env.cleanup();
 	}
@@ -547,6 +573,8 @@ async function main() {
 		["session-isolation", scenarioSessionIsolation],
 		["client-conflicts", scenarioClientConflicts],
 		["agent-stress", scenarioAgentStress],
+		["wake-restart", scenarioWake],
+		["output-bound", scenarioOutputBound],
 	];
 	const selected = scenarios.filter(([name]) => !only || only === name);
 	if (selected.length === 0) throw new Error(`unknown scenario: ${only}`);
