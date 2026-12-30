@@ -3,6 +3,7 @@
 // server). It exercises real base64 upload, atomic remote claim, timeout/collect, disconnect recovery and discard.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
@@ -224,8 +225,16 @@ after(async () => {
 		if (value === undefined) delete process.env[key];
 		else process.env[key] = value;
 	}
+	for (const profileId of [ID_A, ID_B])
+		await rm(remoteBase(profileId), { recursive: true, force: true }).catch(() => {});
 	if (dir) await rm(dir, { recursive: true, force: true });
 });
+
+const remoteBase = (profile: string) =>
+	`/tmp/pi-roam-herdr-${createHash("sha256")
+		.update(JSON.stringify(["--machine", profile]))
+		.digest("hex")
+		.slice(0, 24)}`;
 
 function makeTools(
 	location = { machine: "m-remote", folder: "/srv/app" },
@@ -359,7 +368,7 @@ it("survives a disconnect during wait, keeps the result pending and collects aft
 	assert.equal(await counter(counterFile), "y");
 });
 
-it("recovers an uncertain submission by checking the screen and reusing the idempotent claim", async () => {
+it("observes a completed uncertain submission without resending it", async () => {
 	const counterFile = join(dir, "uncertain-counter");
 	await setState({ failMainAfterExec: true });
 	await assert.rejects(
@@ -374,20 +383,6 @@ it("recovers an uncertain submission by checking the screen and reusing the idem
 	assert.equal(val(collected).exitCode, 0);
 	assert.equal(val(collected).output, "uncertain-ok");
 	assert.equal(await counter(counterFile), "z");
-	// A submission that never reached the shell is sent the same idempotent script only after the shell is idle.
-	const droppedFile = join(dir, "dropped-counter");
-	await setState({ dropMainBeforeExec: true });
-	await assert.rejects(
-		invoke(RUN_TOOL, { shell: "build", command: `printf d >> ${droppedFile}; printf dropped-ok`, timeout: 5 }),
-		/Herdr is not running/i,
-	);
-	const droppedRun = val(await invoke(LIST_TOOL, {})) as { shells: { lastRun?: { id: string } }[] };
-	const droppedId = droppedRun.shells[0]?.lastRun?.id;
-	assert.ok(droppedId);
-	const recovered = await invoke(RUN_TOOL, { shell: "build", collect: droppedId, timeout: 1 });
-	assert.equal(val(recovered).exitCode, 0);
-	assert.equal(val(recovered).output, "dropped-ok");
-	assert.equal(await counter(droppedFile), "d");
 });
 
 it("keeps a confirmed result when output fetch fails, then discards without repeating the command", async () => {
@@ -409,4 +404,55 @@ it("keeps a confirmed result when output fetch fails, then discards without repe
 	const after = await invoke(LIST_TOOL, {});
 	const last = (val(after) as { shells: { lastRun?: { discarded?: boolean } }[] }).shells[0]?.lastRun;
 	assert.equal(last?.discarded, true);
+});
+
+it("never resends an unconfirmed submission after a dropped line or a lost remote claim", async () => {
+	const mainLines = async () =>
+		(await calls()).filter(
+			(args) =>
+				args[0] === "pane" && args[1] === "run" && typeof args[3] === "string" && args[3].includes('eval "$(cat'),
+		).length;
+	const localRoot = join(
+		dir,
+		`pi-herdr-remote-${createHash("sha256")
+			.update(JSON.stringify([["--machine", ID_A], "session:test", "term_remote"]))
+			.digest("hex")}`,
+	);
+	// A dropped main line is never resent automatically, even when the shell is idle and the claim never existed.
+	const droppedFile = join(dir, "dropped-counter");
+	await setState({ dropMainBeforeExec: true });
+	await assert.rejects(
+		invoke(RUN_TOOL, { shell: "build", command: `printf d >> ${droppedFile}; printf dropped-ok`, timeout: 5 }),
+		/Herdr is not running/i,
+	);
+	const droppedRun = val(await invoke(LIST_TOOL, {})) as { shells: { lastRun?: { id: string } }[] };
+	const droppedId = droppedRun.shells[0]?.lastRun?.id;
+	assert.ok(droppedId);
+	const beforeDrop = await mainLines();
+	const dropped = await invoke(RUN_TOOL, { shell: "build", collect: droppedId, timeout: 1 });
+	assert.equal(val(dropped).timedOut, true);
+	assert.equal(val(dropped).exitCode, null);
+	assert.equal(await mainLines(), beforeDrop, "no resend after a dropped main line");
+	assert.equal(existsSync(droppedFile), false, "the dropped command never ran");
+	await rm(localRoot, { recursive: true, force: true });
+	// The command ran once, then its remote claim/output directory and the screen marker were lost before collection.
+	const lostFile = join(dir, "lost-claim-counter");
+	await setState({ failMainAfterExec: true });
+	await assert.rejects(
+		invoke(RUN_TOOL, { shell: "build", command: `printf c >> ${lostFile}; printf lost-ok`, timeout: 5 }),
+		/Herdr is not running/i,
+	);
+	await new Promise((done) => setTimeout(done, 250));
+	const lostRun = val(await invoke(LIST_TOOL, {})) as { shells: { lastRun?: { id: string } }[] };
+	const lostId = lostRun.shells[0]?.lastRun?.id;
+	assert.ok(lostId);
+	const beforeLost = await mainLines();
+	await rm(join(remoteBase(ID_A), lostId), { recursive: true, force: true });
+	await writeFile(out, "");
+	const lost = await invoke(RUN_TOOL, { shell: "build", collect: lostId, timeout: 1 });
+	assert.equal(val(lost).timedOut, true);
+	assert.equal(val(lost).exitCode, null);
+	assert.equal(await mainLines(), beforeLost, "no resend after a lost claim and cleared screen");
+	assert.equal(await counter(lostFile), "c", "the command ran exactly once");
+	await rm(localRoot, { recursive: true, force: true });
 });

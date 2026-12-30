@@ -2,13 +2,13 @@
 // No local file is shared with the remote shell: the command is uploaded in bounded base64 chunks through pane input,
 // executes at most once behind an atomic remote `mkdir` claim, keeps its output in the remote shell's private tmp
 // folder, and its result is fetched back over `pane read` in bounded chunks and kept in Pi's private local store.
-// A timeout only stops waiting. A disconnect never becomes success and never resubmits an admitted command; recovery
-// inspects the screen and only reuses the same idempotent claim (at most one execution).
+// A timeout only stops waiting. A disconnect never becomes success and never resubmits an uncertain command: an
+// unconfirmed submission is left pending and collect only observes the completion marker, so even a lost remote claim
+// or cleared screen can never cause a second execution.
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { paneForeground } from "./foreground.ts";
 import { HerdrError, herdr, herdrPrefix } from "./herdr-cli.ts";
 import { activeEnv } from "./herdr-scope.ts";
 import { InputRejectedError, sendPaneInput } from "./pane-input.ts";
@@ -434,27 +434,10 @@ async function finishRuns(
 	shell: string,
 	record: RemoteRecord,
 	timeoutMs: number,
-	allowRecovery: boolean,
 ): Promise<RunResult> {
 	const token = record.markerToken;
-	let done = await waitOutput(pane, token, timeoutMs);
-	if (!done) {
-		if (!allowRecovery) return timedOut(record);
-		if (record.state === "submitting") {
-			// The earlier submission may never have reached the shell. Only a confirmed idle shell is cleared of a
-			// possible partial line and sent the same idempotent script again; the remote mkdir claim still allows at most
-			// one execution.
-			const fg = await paneForeground(pane.pane_id);
-			if (fg.busy) return timedOut(record);
-			await sendPaneInput({ pane: pane.pane_id, keys: ["ctrl+c"] }, pane.terminal_id, { session, shell });
-			await sendLine(pane, session, shell, mainLine(record));
-			record.submitted = true;
-			record.state = "running";
-			await writeAtomic(recordPath(root, record.id), record);
-			done = await waitOutput(pane, token, timeoutMs);
-			if (!done) return timedOut(record);
-		} else return timedOut(record);
-	}
+	const done = await waitOutput(pane, token, timeoutMs);
+	if (!done) return timedOut(record);
 	const text = await readPane(pane, 160);
 	const completed = parseCompletion(text, token);
 	if (!completed)
@@ -550,14 +533,14 @@ export async function remoteRunCommand(input: RemoteRunInput): Promise<RunResult
 						await release(root, runId).catch(() => {});
 						throw error;
 					}
-					// Admission is uncertain. Keep the record pending: collect checks the screen and only reuses the
-					// idempotent claim, never blindly duplicating the command.
+					// Admission is uncertain. Keep the record pending; collect only observes the completion marker and
+					// never resubmits the command, even if the remote claim is later missing.
 					throw error;
 				}
 				record.submitted = true;
 				record.state = "running";
 				await writeAtomic(recordPath(root, runId), record);
-				return await finishRuns(root, pane, session, shell, record, timeoutMs, false);
+				return await finishRuns(root, pane, session, shell, record, timeoutMs);
 			}
 			if (!previous) throw new Error("herdr: no pending remote Herdr command to collect");
 			if (collectId !== undefined && previous !== collectId)
@@ -568,7 +551,7 @@ export async function remoteRunCommand(input: RemoteRunInput): Promise<RunResult
 					"herdr: pending remote run belongs to another conversation; verify its ID with list and pass collect explicitly",
 				);
 			if (record.state === "submitting" || record.state === "running") {
-				return await finishRuns(root, pane, session, shell, record, timeoutMs, record.state === "submitting");
+				return await finishRuns(root, pane, session, shell, record, timeoutMs);
 			}
 			if (record.state === "ready" && record.exitCode !== null) {
 				const fetched = await fetchOutput(pane, session, shell, record);
