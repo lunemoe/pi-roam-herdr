@@ -44,6 +44,7 @@ import { PANE_ID, sendPageInput, validAgent, validInput, WORKSPACE_ID } from "./
 import { withPaneLock } from "./pane-lock.ts";
 import {
 	ATTACH_PATH,
+	AUTOSTART_PATH,
 	attachPath,
 	CONTROL_PATH,
 	CREATE_PATH,
@@ -59,6 +60,7 @@ import {
 	RECHECK_PATH,
 	REMOTE_PATH,
 	RUNS_PATH,
+	SERVER_PATH,
 	SERVICE_LOG_PATH,
 	SERVICES_PATH,
 	STATE_PATH,
@@ -69,6 +71,7 @@ import { ownerRecheck } from "./recheck-ops.ts";
 import { listRechecks } from "./recheck-store.ts";
 import { listSavedHerdrMachines, planMappingChange, readRemoteMap, writeRemoteMap } from "./remote-map.ts";
 import { interruptibleRun, latestRunSummary, recentRuns } from "./runner.ts";
+import { readAutoStart, startLocalHerdrServer, writeAutoStart } from "./server-start.ts";
 import { listServices, serviceAction, serviceLog } from "./service-api.ts";
 import { HerdrActivity, HerdrAppearance, HerdrNotify, HerdrPins } from "./settings.ts";
 import { isShellName } from "./shell.ts";
@@ -359,7 +362,44 @@ export default defineFacet((host, self) => {
 									tuiError: errorText(error),
 									...(code ? { tuiErrorCode: code } : {}),
 								});
-							return json(requestErrorBody(error));
+							return json({ ...requestErrorBody(error), local: !process.env.PI_HERDR_MACHINE?.trim() });
+						}
+					},
+				},
+				/** Owner-only: start the default local Herdr background server if it is confirmed not running. */
+				[`POST ${SERVER_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const body = await request.json(4096).catch(() => null);
+						const trigger = body !== null && typeof body === "object" && (body as { trigger?: unknown }).trigger;
+						if (trigger !== "auto" && trigger !== "manual") return { kind: "error", status: 400 };
+						if (trigger === "auto" && !(await readAutoStart()))
+							return json({ ok: true, state: "skipped", code: "autostart_disabled" });
+						const result = await startLocalHerdrServer({ env: process.env, trigger });
+						if (result.ok) return json({ ok: true, state: result.state });
+						if (result.code === "autostart_disabled")
+							return json({ ok: true, state: "skipped", code: result.code });
+						return json({ ok: true, state: "failed", code: result.code, diagnostic: result.diagnostic });
+					},
+				},
+				/** Owner-only GET/POST: the automatic local Herdr start setting shared with session workers. */
+				[`GET ${AUTOSTART_PATH}`]: {
+					handler: async (_request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						return json({ ok: true, enabled: await readAutoStart() });
+					},
+				},
+				[`POST ${AUTOSTART_PATH}`]: {
+					handler: async (request, ctx) => {
+						if (!(await owner(ctx))) return { kind: "error", status: 403 };
+						const body = await request.json(4096).catch(() => null);
+						const enabled = body !== null && typeof body === "object" && (body as { enabled?: unknown }).enabled;
+						if (typeof enabled !== "boolean") return { kind: "error", status: 400 };
+						try {
+							await writeAutoStart(enabled);
+							return json({ ok: true, enabled });
+						} catch (error) {
+							return json({ ok: false, error: errorText(error) });
 						}
 					},
 				},

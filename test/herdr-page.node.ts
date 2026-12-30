@@ -93,12 +93,22 @@ export async function setupHerdr(session: string): Promise<void> {
 			"\x1b[32m❯\x1b[0m ",
 		].join("\n"),
 	};
-	writeFileSync(state, JSON.stringify({ snapshot, screens }));
+	writeFileSync(state, JSON.stringify({ snapshot, screens, serverRunning: true }));
 	writeFileSync(log, "");
 	chmodSync(FAKE, 0o755);
-	process.env.PI_HERDR_BIN = FAKE;
+	// The spawned headless server gets a sanitized environment, so embed the test paths in its own copy.
+	const fake = join(folder, "fake-herdr.mjs");
+	writeFileSync(
+		fake,
+		readFileSync(FAKE, "utf8")
+			.replaceAll("process.env.FAKE_HERDR_STATE", JSON.stringify(state))
+			.replaceAll("process.env.FAKE_HERDR_LOG", JSON.stringify(log)),
+	);
+	chmodSync(fake, 0o755);
+	process.env.PI_HERDR_BIN = fake;
 	process.env.FAKE_HERDR_STATE = state;
 	process.env.FAKE_HERDR_LOG = log;
+	process.env.PI_HERDR_CONFIG_DIR = join(folder, "config");
 	delete process.env.HERDR_BIN_PATH;
 	delete process.env.PI_HERDR_MACHINE;
 	delete process.env.PI_HERDR_SESSION;
@@ -352,7 +362,19 @@ export async function setHerdrOffline(offline: boolean): Promise<void> {
 	const file = process.env.FAKE_HERDR_STATE!;
 	const data = JSON.parse(readFileSync(file, "utf8"));
 	data.offline = offline;
+	data.serverRunning = !offline;
 	writeFileSync(file, JSON.stringify(data));
+}
+
+/** Writes the local automatic start setting the server route and settings row share. */
+export async function setAutoStart(enabled: boolean): Promise<void> {
+	const { writeAutoStart } = await import("../server-start.ts");
+	await writeAutoStart(enabled, process.env);
+}
+
+export async function autoStartSetting(): Promise<boolean> {
+	const { readAutoStart } = await import("../server-start.ts");
+	return readAutoStart(process.env);
 }
 
 /** Makes snapshot reads fail with an ordinary (non-offline) Herdr error envelope. */

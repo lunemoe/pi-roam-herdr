@@ -12,10 +12,10 @@
 ## 调用路径
 
 - `web.tsx` 注册页面入口，`panel.tsx` 管理选择和分屏。主屏可输入，监看屏只读。`server.ts` 校验所有者身份，处理页面请求和终端连接。`observer.ts` 提供屏幕帧。恢复时以最新快照核对终端。
-- `use-poll.ts` 与 `connection-view.tsx` 区分离线、认证失败（401/403）和普通错误：离线与普通错误显示中文说明，原始 CLI 文本只放在可展开的诊断里；轮询有上限退避，恢复后重新读取快照并重建事件订阅，不会启动 Herdr 服务。
+- `use-poll.ts` 与 `connection-view.tsx` 区分离线、认证失败（401/403）和普通错误：离线与普通错误显示说明，原始 CLI 文本只放在可展开的诊断里；轮询有上限退避，恢复后重新读取快照并重建事件订阅。只有 `server_not_running`/`herdr_not_running` 明确离线才显示「启动本机 Herdr」，超时等模糊错误不显示启动入口也不触发启动；启动失败的具体脱敏诊断显示在离线提示中。面板只在本次打开后首次解析到本机明确离线时自动请求启动一次，之后轮询不自动启动。
 - `worker.ts` 在会话内注册 `tools.ts`。工具开关保留旧 `zero.herdr` 键，已存储的旧工具记录通过带版本的种类迁移补入委派开关。`compat.ts` 保留 `zero.herdr` 权限和偏好键。`scope.ts` 限制可见范围，`link-store.ts` 管理每个目标最多 256 条关联。只读链接核对终端、Agent 类型和名称。提示授权还绑定前台 PID，读取回复和发送提示时复核。PID 复用、进程内切换对话及其他客户端同时输入仍需人工核对。
 - `tui-events.ts` 以独立所有者订阅接收本地 Herdr 0.9.5 协议 22 的事件，多个页面共享一条连接。浏览器只收到 `live`、`refresh`、`poll` 信号，不接收原始终端数据。事件订阅没有重放游标，所以断线、畸形帧或过大的积压会触发重连或退回轮询；快照才是状态依据。Herdr 重启后旧窗格过滤条件会被拒绝，新快照到达时立即按当前窗格重建订阅并重置退避，不等待下一轮退避。远程目标继续轮询。页面连接和事件订阅在撤权、退出登录或失去所有者身份时关闭。`tui-refresh.ts` 在页面层维护退避与恢复。
-- 页面与 worker 共用 `herdr-cli.ts`。工具层统一把 Herdr 离线、认证和权限失败映射为可操作错误并脱敏诊断，不自行启动服务，普通命令失败原样保留；恢复后重新读取。SQLite 文件锁协调同名 Shell 创建、按终端写入和按 Shell 领取。人工接管与发送操作共用写锁。已投递的输入无法撤回，原生等待不会持续占用写锁。
+- 页面与 worker 共用 `herdr-cli.ts`。工具层统一把 Herdr 离线、认证和权限失败映射为可操作错误并脱敏诊断，普通命令失败原样保留；恢复后重新读取。`server-start.ts` 负责本机后台服务启动：只接受默认本机目标（拒绝 `PI_HERDR_MACHINE`），先以 `herdr status --json` 明确确认 `running:false`，不把认证、权限、超时或无法解析状态当作未运行；通过 `herdr server`（无 TUI）以 detached 方式启动，进程内合并并发请求并用跨进程 SQLite 锁串行，启动前和持锁后都复查状态，已在线返回 `already_running` 且不替换。启动后轮询 `status --json` 等待就绪，处理残留 socket（由 Herdr server 自身接管）、慢启动、提前退出、找不到 CLI、权限/认证失败和超时，诊断经 `sanitizeHerdrDiagnostic` 脱敏。启动进程只保留用户登录、Shell、HOME、USER/LOGNAME、SHELL、PATH、XDG、`HERDR_CONFIG_PATH` 等安全变量，不传递 Pi 密钥、令牌、`PI_*` 或 `HERDR_ENV`。自动开关存于私有 `PI_HERDR_CONFIG_DIR/autostart.json`（默认 `~/.config/pi-roam-herdr/autostart.json`，目录 0700/文件 0600；缺失默认开启，损坏或不安全按关闭处理），由仅所有者可访问的 `AUTOSTART_PATH` 读取/写入，`SERVER_PATH` 只接受所有者 POST。页面自动触发只发生一次；授权本地 Agent 的 `tools.ts` 在首次真正调用前（要求本机位置和有效本地 Work，且开关开启）启动一次，失败时直接报启动诊断且不重放工具调用；同一 worker 进程不再重复自动启动，手动停止不会被后台轮询或后续调用无限拉起。`localServerStatus` 明确区分 running/not_running/error。SQLite 文件锁协调同名 Shell 创建、按终端写入和按 Shell 领取。人工接管与发送操作共用写锁。已投递的输入无法撤回，原生等待不会持续占用写锁。
 - `runner.ts` 在本地 Shell 中加载私有脚本，保留目录、函数和环境变量。运行时将输出重定向到文件。`pending` 指向唯一运行 ID。状态不明时先查终端。只有退出码已确认且属于发起对话的任务可由 Agent 明确放弃；所有者的明确确认也可以放弃无来源的旧记录。放弃和新命令在同一把锁下检查，写入保留预览并移除待领取标记，历史记录不删除。归档运行时有界采集启动目录的 Git 分支、HEAD 提交、工作树根和跟踪文件状态摘要，不比较文件内容；无法识别时记录明确原因。`wake.ts` 按来源对话和运行 ID 检查待领取状态，通知仅含标识和状态。
 - `recheck-model.ts`、`git-state.ts`、`recheck-store.ts`、`recheck-ops.ts` 与 `recheck-view.tsx` 管理失败到复验的关联。所有者记录失败证据后，可为同对话同一 Shell 中更晚且退出码已确认的运行建立复验关联，并对比两次记录的分支、提交、工作区、启动目录和异常状态；Git 不可用或缺失快照只显示未知原因。复验通过不是验收：只有所有者能确认解决，且仅限最新一次复验通过；新增复验会清除原确认。证据只存有界的命令、关键错误行和带明确行号的位置，不复制完整输出，Pi 工具、通知和外部终端都收不到这些记录。
 
@@ -43,7 +43,7 @@
 | `PI_HERDR_BIN` | 指定可信的 Herdr CLI，默认依次查找 `HERDR_BIN_PATH`、常见安装路径和 PATH |
 | `PI_HERDR_SESSION` | 指定本地命名会话 |
 | `PI_HERDR_MACHINE` | 页面/旧配置的部署级显式 Herdr 目标（精确配置 ID 或唯一标签）。工具调用解析为已保存且启用的精确配置 ID；会话在远程 Pi 机器上仍要求显式映射与 Work。插件不重连、不改凭据、不启动远程服务 |
-| `PI_HERDR_CONFIG_DIR` | 所有者远程映射的配置目录，默认 `~/.config/pi-roam-herdr`（测试隔离用） |
+| `PI_HERDR_CONFIG_DIR` | 所有者远程映射与 `autostart.json` 本地自动启动开关的私有配置目录，默认 `~/.config/pi-roam-herdr`（测试隔离用） |
 | `PI_HERDR_SCOPE` | 默认仅会话 Shell 和指定对话的链接。慎用全局 `all` |
 | `PI_HERDR_HISTORY` | 设为 `0` 停止归档并隐藏已有记录。待领取任务仍能预览，不会删除旧文件或聊天记录 |
 | `PI_HERDR_CORE_BIN` | 默认关闭。指定可信的 `hc` 路径后启用只读观察，页面停止查询一分钟后释放订阅 |

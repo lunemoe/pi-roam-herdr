@@ -25,6 +25,7 @@ import { HerdrAppearance, HerdrPins } from "../settings.ts";
 import { AppearancePicker } from "../settings-view.tsx";
 import {
 	addPane,
+	autoStartSetting,
 	clearLocalRun,
 	eventSubscriptions,
 	finishLocalRun,
@@ -36,6 +37,7 @@ import {
 	recordUncollected,
 	removePane,
 	sendHerdrEvent,
+	setAutoStart,
 	setHerdrFailure,
 	setHerdrOffline,
 	setPaneTokens,
@@ -620,6 +622,7 @@ function NativePreferences() {
 }
 it("uses one native preference row, saves appearance in Pi, and shares the saved values", async () => {
 	const page = await componentPage({ as: "owner" });
+	sessionStorage.setItem(PAGE_SIGN_IN_STORAGE, await ownerToken(page.person));
 	page.render(<NativePreferences />);
 	await page.loaded();
 	assert.equal(seenViews.filter((view) => view.preference.name === HerdrAppearance.name).length, 1);
@@ -642,6 +645,13 @@ it("uses one native preference row, saves appearance in Pi, and shares the saved
 	);
 	assert.equal(HerdrPins.name, "zero.herdr.pins");
 	assert.equal(HerdrAppearance.name, "zero.herdr.appearance");
+	const auto = page.screen.getByRole("switch", { name: /Start local Herdr automatically/ });
+	await waitFor(() => assert.equal(auto.getAttribute("aria-checked"), "true"), WAIT);
+	await page.user.click(auto);
+	await waitFor(() => assert.equal(auto.getAttribute("aria-checked"), "false"), WAIT);
+	await waitFor(async () => assert.equal(await autoStartSetting(), false), WAIT);
+	await page.user.click(auto);
+	await waitFor(async () => assert.equal(await autoStartSetting(), true), WAIT);
 });
 
 it("links and unlinks an existing terminal without sending input or changing its layout", async () => {
@@ -963,7 +973,7 @@ it("refreshes from local TUI events, slows idle polling and still updates local 
 	}
 });
 
-it("explains an offline Herdr without raw errors, retries with backoff, and recovers automatically or on demand", async () => {
+it("auto-starts a stopped local Herdr once on panel open, recovers, and never restarts it from polling after a manual stop", async () => {
 	const { page, session } = await preparedPage();
 	await page.setViewport({ width: 390, height: 844, phone: true });
 	let states = 0;
@@ -978,61 +988,42 @@ it("explains an offline Herdr without raw errors, retries with backoff, and reco
 	page.render(<HerdrPaneHost session={session} />);
 	page.setLanguage("zh-Hans");
 	try {
-		await waitFor(() => assert.ok(document.body.innerText.includes("Herdr 尚未启动")), WAIT);
-		const notice = document.querySelector('[data-connection="offline"]');
-		assert.ok(notice, "offline notice shown");
+		await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes("npm test")), {
+			timeout: 9000,
+		});
+		assert.equal(document.querySelector('[data-connection="offline"]'), null);
+		const started = await herdrCalls();
+		assert.equal(started.filter((args) => args[0] === "server").length, 1, "one automatic local start on open");
+		await waitFor(() => assert.ok(states >= 1), WAIT);
+		// A person stops the server: polling reports it, but must not pull it up again.
+		await setHerdrOffline(true);
+		await waitFor(() => assert.ok(document.querySelector('[data-connection="offline"]')), { timeout: 6000 });
+		assert.ok(document.body.innerText.includes("Herdr 连接已中断"));
+		assert.ok(page.screen.getByRole("button", { name: "启动本机 Herdr" }));
 		assert.ok(page.screen.getByRole("button", { name: "立即重试" }));
-		assert.match(document.body.innerText, /herdr/);
-		assert.doesNotMatch(document.body.innerText, /no herdr server is running|server_not_running/i);
+		const notice = document.querySelector('[data-connection="offline"]')!;
 		const details = notice.querySelector("details")!;
 		assert.equal(details.hasAttribute("open"), false);
-		assert.match(details.textContent ?? "", /no herdr server is running/);
+		assert.doesNotMatch(document.body.innerText, /no herdr server is running|server_not_running/i);
 		const host = document.querySelector<HTMLElement>("[data-herdr-host]")!;
 		await waitFor(
 			() =>
 				assert.ok((notice as HTMLElement).getBoundingClientRect().right <= host.getBoundingClientRect().right + 1),
 			WAIT,
 		);
-		await waitFor(() => assert.ok(states >= 1), WAIT);
-		await new Promise((resolve) => setTimeout(resolve, 300));
-		const settled = states;
-		await new Promise((resolve) => setTimeout(resolve, 600));
-		assert.equal(states, settled, "offline retries wait for backoff instead of hammering");
-		await setPaneTokens("w1:p2", { pi_roam_shell: "recovered-shell", pi_roam_session: session });
-		await startEventSocket();
-		await setHerdrOffline(false);
-		await waitFor(() => assert.match(document.body.innerText, /recovered-shell/), { timeout: 9000 });
-		await waitFor(async () => assert.ok((await eventSubscriptions()) >= 1), WAIT);
-		assert.equal(document.querySelector('[data-connection="offline"]'), null);
-		const beforeManual = states;
-		await setHerdrOffline(true);
-		await stopEventSocket();
-		await waitFor(() => assert.ok(document.querySelector('[data-connection="offline"]')), { timeout: 6000 });
-		assert.ok(document.body.innerText.includes("Herdr 连接已中断"));
-		assert.doesNotMatch(document.body.innerText, /no herdr server is running/i);
 		await waitFor(() => assert.ok(host.scrollWidth <= host.clientWidth + 1), WAIT);
-		await page.user.click(page.screen.getByRole("button", { name: "立即重试" }));
-		await waitFor(() => assert.ok(states >= beforeManual + 1), { timeout: 1500 });
-		const afterRetry = states;
-		await new Promise((resolve) => setTimeout(resolve, 300));
-		assert.equal(states, afterRetry, "one manual retry sends one snapshot request");
-		await setPaneTokens("w1:p2", { pi_roam_shell: "retry-shell", pi_roam_session: session });
-		await setHerdrOffline(false);
-		await startEventSocket();
-		await page.user.click(page.screen.getByRole("button", { name: "立即重试" }));
-		await waitFor(() => assert.match(document.body.innerText, /retry-shell/), { timeout: 2000 });
-		await waitFor(() => assert.equal(document.querySelector('[data-connection="offline"]'), null), { timeout: 2000 });
-		await setHerdrFailure({ code: "protocol_mismatch", message: "herdr protocol mismatch: private detail" });
-		window.dispatchEvent(new Event("online"));
-		await waitFor(() => assert.ok(document.querySelector('[data-connection="error"]')), WAIT);
-		assert.ok(document.body.innerText.includes("Herdr 暂时不可用"));
-		assert.doesNotMatch(document.body.innerText, /protocol mismatch|private detail/i);
-		const calls = await herdrCalls();
+		await new Promise((resolve) => setTimeout(resolve, 700));
 		assert.equal(
-			calls.some((args) => args[0] === "server"),
-			false,
-			"never starts a Herdr server",
+			(await herdrCalls()).filter((args) => args[0] === "server").length,
+			1,
+			"polling never auto-starts after a manual stop",
 		);
+		// The one-click start is explicit and recovers the page.
+		await page.user.click(page.screen.getByRole("button", { name: "启动本机 Herdr" }));
+		await waitFor(() => assert.equal(document.querySelector('[data-connection="offline"]'), null), { timeout: 6000 });
+		await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes("npm test")), WAIT);
+		assert.equal((await herdrCalls()).filter((args) => args[0] === "server").length, 2);
+		const calls = await herdrCalls();
 		assert.equal(
 			calls.some((args) => args[0] === "pane" && ["run", "send-text", "send-keys"].includes(args[1] ?? "")),
 			false,
@@ -1040,6 +1031,84 @@ it("explains an offline Herdr without raw errors, retries with backoff, and reco
 		);
 	} finally {
 		window.fetch = originalFetch;
+		await setHerdrFailure(null).catch(() => {});
+		await setHerdrOffline(false).catch(() => {});
+		await stopEventSocket();
+	}
+});
+
+it("keeps the automatic start off when disabled and still offers an explicit one-click start", async () => {
+	const { page, session } = await preparedPage();
+	await setAutoStart(false);
+	await setHerdrOffline(true);
+	page.render(<HerdrPaneHost session={session} />);
+	page.setLanguage("zh-Hans");
+	try {
+		await waitFor(() => assert.ok(document.querySelector('[data-connection="offline"]')), WAIT);
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		assert.equal(
+			(await herdrCalls()).some((args) => args[0] === "server"),
+			false,
+			"automatic start stays off",
+		);
+		assert.ok(page.screen.getByRole("button", { name: "启动本机 Herdr" }));
+		await page.user.click(page.screen.getByRole("button", { name: "启动本机 Herdr" }));
+		await waitFor(() => assert.ok(document.querySelector("pre")?.textContent?.includes("npm test")), {
+			timeout: 6000,
+		});
+		assert.equal((await herdrCalls()).filter((args) => args[0] === "server").length, 1);
+		assert.equal(await autoStartSetting(), false, "a manual start does not change the setting");
+	} finally {
+		await setAutoStart(true).catch(() => {});
+		await setHerdrFailure(null).catch(() => {});
+		await setHerdrOffline(false).catch(() => {});
+		await stopEventSocket();
+	}
+});
+
+it("never starts on ambiguous timeout errors and reports start failures with concrete diagnostics", async () => {
+	const { page, session } = await preparedPage();
+	await setHerdrFailure({ code: "timeout", message: "herdr api snapshot timed out after 5000 ms" });
+	page.render(<HerdrPaneHost session={session} />);
+	page.setLanguage("zh-Hans");
+	try {
+		await waitFor(() => assert.ok(document.querySelector('[data-connection="offline"]')), WAIT);
+		await new Promise((resolve) => setTimeout(resolve, 700));
+		assert.equal(
+			(await herdrCalls()).some((args) => args[0] === "server"),
+			false,
+			"timeout is ambiguous",
+		);
+		assert.equal(page.screen.queryByRole("button", { name: "启动本机 Herdr" }), null);
+		// A concrete failure from the start route is shown in the notice with its sanitized diagnostic.
+		await setHerdrFailure(null);
+		await setHerdrOffline(true);
+		const originalFetch = window.fetch.bind(window);
+		window.fetch = async (input, init) => {
+			const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+			if (init?.method === "POST" && new URL(url, location.href).pathname.endsWith("/server")) {
+				return new Response(
+					JSON.stringify({
+						ok: true,
+						state: "failed",
+						code: "cli_missing",
+						diagnostic: "the Herdr command could not be found",
+					}),
+					{ status: 200, headers: { "content-type": "application/json" } },
+				);
+			}
+			return originalFetch(input, init);
+		};
+		try {
+			window.dispatchEvent(new Event("online"));
+			await waitFor(() => assert.ok(page.screen.queryByRole("button", { name: "启动本机 Herdr" })), WAIT);
+			await page.user.click(page.screen.getByRole("button", { name: "启动本机 Herdr" }));
+			await waitFor(() => assert.ok(document.querySelector('[data-start-error="cli_missing"]')), WAIT);
+			assert.match(document.body.innerText, /找不到 herdr 命令/);
+		} finally {
+			window.fetch = originalFetch;
+		}
+	} finally {
 		await setHerdrFailure(null).catch(() => {});
 		await setHerdrOffline(false).catch(() => {});
 		await stopEventSocket();

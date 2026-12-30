@@ -1,5 +1,6 @@
-// Real isolated Herdr 0.9.5: agent tools explain an offline server without starting it, then recover once it starts.
-// Uses a temporary home, named session and server; no existing panes, agents or user service are touched.
+// Real isolated Herdr 0.9.5 with automatic start switched off: agent tools explain an offline server without starting
+// it, then recover once it is started manually. Uses a temporary home, named session and server; no existing panes,
+// agents or user service are touched. The enabled auto-start path is covered by check-server-autostart.mjs.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -7,6 +8,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { writeAutoStart } from "../server-start.ts";
 import { CLOSE_TOOL, LIST_TOOL, OPEN_TOOL, RUN_TOOL, TREE_TOOL } from "../tool-names.ts";
 import { herdrTools } from "../tools.ts";
 
@@ -24,7 +26,12 @@ const env = {
 };
 await mkdir(env.TMPDIR, { recursive: true });
 for (const key of Object.keys(process.env)) delete process.env[key];
-Object.assign(process.env, env, { PI_HERDR_BIN: "herdr", PI_HERDR_SESSION: name });
+Object.assign(process.env, env, {
+	PI_HERDR_BIN: "herdr",
+	PI_HERDR_SESSION: name,
+	PI_HERDR_CONFIG_DIR: join(home, "plugin-config"),
+});
+await writeAutoStart(false, process.env);
 
 function status() {
 	const run = spawnSync("herdr", ["--session", name, "status", "--json"], {
@@ -61,14 +68,19 @@ async function stop() {
 	server = undefined;
 }
 
-const tools = herdrTools("session:test", async () => ({ machine: "local", folder: home }));
+const tools = herdrTools(
+	"session:test",
+	async () => ({ machine: "local", folder: home }),
+	undefined,
+	async () => true,
+);
 const invoke = (name, args = {}) => tools.find((tool) => tool.name === name).execute(args, { conversationId: 1 }, {});
 
 function assertOffline(error) {
 	assert.ok(error instanceof Error);
 	assert.match(error.message, /Herdr is not running/);
-	assert.match(error.message, /does not start Herdr automatically/);
-	assert.match(error.message, /ask the user to start it/);
+	assert.match(error.message, /Automatic local start/);
+	assert.match(error.message, /open the Herdr panel or start it in a terminal/);
 	assert.match(error.message, /retry this call/);
 	assert.match(error.message, /server_not_running/);
 	assert.doesNotMatch(error.message, /herdr\.sock/);
@@ -110,7 +122,7 @@ try {
 	const version = (await invoke(TREE_TOOL)).structuredOutput.version;
 	assert.equal(version, "0.9.5");
 	console.log(
-		"real isolated Herdr: offline tools explain without starting -> start -> run shell -> stop -> explain -> start -> recover",
+		"real isolated Herdr (auto-start off): offline tools explain without starting -> manual start -> run shell -> stop -> explain -> start -> recover",
 	);
 } finally {
 	await stop().catch(() => {});

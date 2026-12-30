@@ -3,9 +3,10 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
 import { ErrorLine, PickRow, RowList, SwitchRow, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { type PreferenceControlProps, usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { messages } from "./messages.ts";
 import { notifyMessages } from "./notify-messages.ts";
+import { AUTOSTART_PATH } from "./paths.ts";
 import { RemoteMachines } from "./remote-view.tsx";
 import {
 	type Appearance,
@@ -15,6 +16,7 @@ import {
 	type NotifySettings,
 	readNotify,
 } from "./settings.ts";
+import { postJson, readJson } from "./use-poll.ts";
 
 const THEMES: readonly Appearance[] = ["followPi", "day", "night"];
 const LABELS = { followPi: "settingsFollowPi", day: "settingsDay", night: "settingsNight" } as const;
@@ -45,6 +47,33 @@ export function AppearancePicker({ label, description }: PreferenceControlProps)
 	const notify: NotifySettings = readNotify(storedNotify);
 	const [failed, setFailed] = useState<string>();
 	const [desktop, setDesktop] = useState<DesktopState>(() => desktopState());
+	const [autoStart, setAutoStart] = useState(true);
+	const [autoReady, setAutoReady] = useState(false);
+	useEffect(() => {
+		const controller = new AbortController();
+		void readJson(AUTOSTART_PATH, controller.signal)
+			.then((body) => {
+				if (controller.signal.aborted) return;
+				if (typeof body.enabled === "boolean") setAutoStart(body.enabled);
+				if (!controller.signal.aborted) setAutoReady(true);
+			})
+			.catch(() => {
+				if (!controller.signal.aborted) setAutoReady(true);
+			});
+		return () => controller.abort();
+	}, []);
+	const saveAutoStart = (enabled: boolean) => {
+		setFailed(undefined);
+		setAutoStart(enabled);
+		void postJson(AUTOSTART_PATH, { enabled })
+			.then((body) => {
+				if (body.ok !== true) throw new Error(typeof body.error === "string" ? body.error : "Could not save");
+			})
+			.catch((error: unknown) => {
+				setAutoStart(!enabled);
+				setFailed(error instanceof Error ? error.message : String(error));
+			});
+	};
 	const save = (next: typeof view) => {
 		setFailed(undefined);
 		setView(next, BACKGROUND_CONTEXT).catch((error: unknown) =>
@@ -112,6 +141,14 @@ export function AppearancePicker({ label, description }: PreferenceControlProps)
 					checked={view.wrap}
 					onChange={(wrap) => void save({ ...view, wrap })}
 					data={{ "data-herdr-preference": "wrap" }}
+				/>
+				<SwitchRow
+					label={t("settingsAutoStart")}
+					description={t("settingsAutoStartHint")}
+					checked={autoStart}
+					disabled={!autoReady}
+					onChange={saveAutoStart}
+					data={{ "data-herdr-setting": "autostart" }}
 				/>
 				<SwitchRow
 					label={t("activity")}

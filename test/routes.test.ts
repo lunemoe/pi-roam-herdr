@@ -13,6 +13,7 @@ import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import { owner, person, type TestServer, testServer, thingsStore } from "@earendil-works/pi-roam/v1/testing";
 import {
 	ATTACH_PATH,
+	AUTOSTART_PATH,
 	attachPath,
 	CONTROL_PATH,
 	CREATE_PATH,
@@ -26,9 +27,11 @@ import {
 	MANAGE_PATH,
 	PANE_PATH,
 	RECHECK_PATH,
+	SERVER_PATH,
 	STATE_PATH,
 } from "../paths.ts";
 import { ensureShellDirectory } from "../runner.ts";
+import { readAutoStart, writeAutoStart } from "../server-start.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -47,6 +50,8 @@ const saved = {
 	log: process.env.FAKE_LOG,
 	out: process.env.FAKE_OUT,
 	pid: process.env.FAKE_OBSERVE_PID,
+	config: process.env.PI_HERDR_CONFIG_DIR,
+	machine: process.env.PI_HERDR_MACHINE,
 };
 
 before(async () => {
@@ -105,6 +110,8 @@ if (args[0] === "api" && args[1] === "snapshot" && process.env.FAKE_OFFLINE === 
 	process.env.FAKE_LOG = log;
 	process.env.FAKE_OUT = out;
 	process.env.FAKE_OBSERVE_PID = pidFile;
+	process.env.PI_HERDR_CONFIG_DIR = join(dir, "plugin-config");
+	delete process.env.PI_HERDR_MACHINE;
 	t = await testServer({ plugins: [ROOT] }, context);
 	ownerWho = await owner(t, context);
 	otherWho = await person(t, { name: "Other" }, context);
@@ -120,6 +127,8 @@ after(async () => {
 		["FAKE_LOG", saved.log],
 		["FAKE_OUT", saved.out],
 		["FAKE_OBSERVE_PID", saved.pid],
+		["PI_HERDR_CONFIG_DIR", saved.config],
+		["PI_HERDR_MACHINE", saved.machine],
 	] as const) {
 		if (value === undefined) delete process.env[key];
 		else process.env[key] = value;
@@ -130,6 +139,8 @@ beforeEach(async () => {
 	await writeFile(log, "");
 	await writeFile(out, "");
 	await rm(pidFile, { force: true });
+	await writeAutoStart(true, process.env);
+	delete process.env.PI_HERDR_MACHINE;
 });
 
 function call(path: string, init: RequestInit = {}, token?: string): Promise<Response> {
@@ -148,6 +159,9 @@ async function calls(): Promise<string[][]> {
 }
 
 const routes = [
+	{ method: "GET", path: AUTOSTART_PATH },
+	{ method: "POST", path: AUTOSTART_PATH, body: JSON.stringify({ enabled: true }) },
+	{ method: "POST", path: SERVER_PATH, body: JSON.stringify({ trigger: "manual" }) },
 	{ method: "GET", path: `${DELIVERY_PATH}?session=example&conversation=1` },
 	{ method: "GET", path: `${RECHECK_PATH}?session=session:test&conversation=1` },
 	{
@@ -1039,4 +1053,36 @@ it("shares a read-only subscription, resyncs after loss and closes on sign-in re
 		for (const socket of sockets) socket.destroy();
 		server.close();
 	}
+});
+
+it("persists the local auto-start setting and refuses disabled or remote starts without spawning", async () => {
+	let response = await call(AUTOSTART_PATH, {}, ownerToken);
+	assert.deepEqual(await response.json(), { ok: true, enabled: true });
+	response = await call(AUTOSTART_PATH, { method: "POST", body: JSON.stringify({ enabled: false }) }, ownerToken);
+	assert.deepEqual(await response.json(), { ok: true, enabled: false });
+	assert.equal(await readAutoStart(process.env), false);
+	response = await call(AUTOSTART_PATH, {}, ownerToken);
+	assert.deepEqual(await response.json(), { ok: true, enabled: false });
+	await writeFile(log, "");
+	response = await call(SERVER_PATH, { method: "POST", body: JSON.stringify({ trigger: "auto" }) }, ownerToken);
+	assert.deepEqual(await response.json(), { ok: true, state: "skipped", code: "autostart_disabled" });
+	assert.deepEqual(await calls(), []);
+	response = await call(SERVER_PATH, { method: "POST", body: JSON.stringify({ trigger: "manual" }) }, ownerToken);
+	assert.deepEqual(await response.json(), { ok: true, state: "already_running" });
+	assert.ok(!(await calls()).some((args) => args[0] === "server"));
+	process.env.PI_HERDR_MACHINE = "saved-machine";
+	try {
+		response = await call(SERVER_PATH, { method: "POST", body: JSON.stringify({ trigger: "manual" }) }, ownerToken);
+		const body = await response.json();
+		assert.equal(body.ok, true);
+		assert.equal(body.state, "failed");
+		assert.equal(body.code, "remote_target");
+	} finally {
+		delete process.env.PI_HERDR_MACHINE;
+	}
+	assert.ok(!(await calls()).some((args) => args[0] === "server"));
+	response = await call(SERVER_PATH, { method: "POST", body: JSON.stringify({ trigger: "other" }) }, ownerToken);
+	assert.equal(response.status, 400);
+	response = await call(AUTOSTART_PATH, { method: "POST", body: JSON.stringify({ enabled: "yes" }) }, ownerToken);
+	assert.equal(response.status, 400);
 });

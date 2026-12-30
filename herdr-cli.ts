@@ -320,7 +320,7 @@ export function mapHerdrToolError(error: unknown): unknown {
 	const detail = `[${problem.code}] ${problem.diagnostic}`;
 	const message =
 		problem.kind === "offline"
-			? "herdr: Herdr is not running, stopped responding, or the connection was interrupted. This plugin does not start Herdr automatically: ask the user to start it in a terminal (run 'herdr'), then retry this call. Details: " +
+			? "herdr: Herdr is not running, stopped responding, or the connection was interrupted. Automatic local start runs only for an authorized local agent's first use when enabled and the server is confirmed not running; if it did not start, open the Herdr panel or start it in a terminal (run 'herdr'), then retry this call. Details: " +
 				detail
 			: problem.kind === "auth"
 				? "herdr: Herdr refused the request because authentication or sign-in failed or is missing. This plugin does not start Herdr, change credentials or reconnect saved machines: ask the user to sign in or run herdr machine reconnect in their terminal, then retry this call. Details: " +

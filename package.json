@@ -54,6 +54,7 @@
 		"test:tui-events": "node scripts/check-tui-events.mjs",
 		"test:agent-services": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-agent-services.mjs",
 		"test:tool-offline": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-tool-offline.mjs",
+		"test:autostart": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-server-autostart.mjs",
 		"test:tui": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register scripts/check-tui.mjs",
 		"test:page": "node scripts/test.mjs --page",
 		"test:reliability": "node scripts/check-reliability.mjs",

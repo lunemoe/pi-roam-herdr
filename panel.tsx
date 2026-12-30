@@ -21,9 +21,9 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { FileLinks } from "@earendil-works/pi-roam/v1/web/files";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useHerdrState } from "./alerts.ts";
-import { ConnectionNotice } from "./connection-view.tsx";
+import { ConnectionNotice, type StartProblem } from "./connection-view.tsx";
 import { CoreView } from "./core-view.tsx";
 import { Deliveries } from "./delivery-view.tsx";
 import { Diagnostics } from "./diagnostics.tsx";
@@ -42,7 +42,7 @@ import {
 } from "./navigation.ts";
 import { PaneActions } from "./pane-actions.tsx";
 import s from "./panel.module.css";
-import { CONTROL_PATH, CREATE_PATH, FOCUS_PATH, MANAGE_PATH } from "./paths.ts";
+import { CONTROL_PATH, CREATE_PATH, FOCUS_PATH, MANAGE_PATH, SERVER_PATH } from "./paths.ts";
 import { HerdrMark, paneCommands, useReturnToChat, useTabLabel } from "./pi-chat.tsx";
 import { useHerdrFiles } from "./pi-files.tsx";
 import { placementMessages } from "./placement-messages.ts";
@@ -54,7 +54,7 @@ import { SessionJobs } from "./session-jobs.tsx";
 import { Terminal } from "./terminal.tsx";
 import type { HerdrPane, HerdrSnapshot } from "./types.ts";
 import { useMaximize } from "./use-maximize.ts";
-import { connectionProblem, postJson } from "./use-poll.ts";
+import { connectionProblem, postJson, serverNotRunning } from "./use-poll.ts";
 
 type Props = SidePartProps<string | undefined>;
 export function HerdrPaneView(props: Props) {
@@ -105,8 +105,54 @@ function Panel({ session, conversation, route }: Props) {
 			observer.disconnect();
 		};
 	}, []);
-	const { body, error, problem: snapshotProblemState, refresh } = useHerdrState(visible);
+	const { body, error, problem: snapshotProblemState, local: stateLocal, refresh } = useHerdrState(visible);
 	const snapshotProblem = snapshotProblemState ?? (error ? connectionProblem(new Error(error)) : undefined);
+	const localTarget = stateLocal ?? body?.local;
+	const canStartLocal =
+		localTarget === true && snapshotProblem?.kind === "offline" && serverNotRunning(snapshotProblem);
+	const [starting, setStarting] = useState(false);
+	const [startError, setStartError] = useState<StartProblem>();
+	const startingRef = useRef(false);
+	const startServer = useCallback(
+		async (trigger: "auto" | "manual") => {
+			if (startingRef.current) return;
+			startingRef.current = true;
+			setStarting(true);
+			setStartError(undefined);
+			try {
+				const result = await postJson(SERVER_PATH, { trigger });
+				if (result.ok !== true) {
+					setStartError({ code: "start_failed", diagnostic: String(result.error ?? "Unexpected response") });
+				} else if (result.state === "failed") {
+					setStartError({
+						code: typeof result.code === "string" ? result.code : "start_failed",
+						diagnostic: typeof result.diagnostic === "string" ? result.diagnostic : "",
+					});
+				} else if (result.state === "started" || result.state === "already_running") {
+					refresh.current();
+				}
+			} catch (err) {
+				setStartError({
+					code: connectionProblem(err).code ?? "start_failed",
+					diagnostic: err instanceof Error ? err.message : String(err),
+				});
+			} finally {
+				startingRef.current = false;
+				setStarting(false);
+			}
+		},
+		[refresh],
+	);
+	const autoChecked = useRef(false);
+	useEffect(() => {
+		if (!visible || autoChecked.current) return;
+		if (!body && !error) return;
+		autoChecked.current = true;
+		if (canStartLocal) void startServer("auto");
+	}, [visible, body, error, canStartLocal, startServer]);
+	useEffect(() => {
+		if (!snapshotProblem) setStartError(undefined);
+	}, [snapshotProblem]);
 	const failureText = (err: unknown) => {
 		const info = connectionProblem(err);
 		if (info.kind === "offline") return t("offlineTitleLost");
@@ -573,7 +619,22 @@ function Panel({ session, conversation, route }: Props) {
 					</div>
 				)}
 				{snapshotProblem && selected && (
-					<ConnectionNotice problem={snapshotProblem} hadBody={!!body} onRetry={reconnect} banner />
+					<ConnectionNotice
+						problem={snapshotProblem}
+						hadBody={!!body}
+						onRetry={reconnect}
+						start={
+							canStartLocal
+								? {
+										available: true,
+										starting,
+										error: startError,
+										onStart: () => void startServer("manual"),
+									}
+								: undefined
+						}
+						banner
+					/>
 				)}
 				<div className={s.stage} data-split={split ? (width < (rail ? 940 : 660) ? "stack" : "row") : undefined}>
 					<div className={s.primary}>
@@ -597,7 +658,21 @@ function Panel({ session, conversation, route }: Props) {
 									<HerdrMark />
 								</span>
 								{snapshotProblem ? (
-									<ConnectionNotice problem={snapshotProblem} hadBody={!!body} onRetry={reconnect} />
+									<ConnectionNotice
+										problem={snapshotProblem}
+										hadBody={!!body}
+										onRetry={reconnect}
+										start={
+											canStartLocal
+												? {
+														available: true,
+														starting,
+														error: startError,
+														onStart: () => void startServer("manual"),
+													}
+												: undefined
+										}
+									/>
 								) : (
 									<>
 										<strong>

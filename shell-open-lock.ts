@@ -47,11 +47,9 @@ export function privateDatabase(path: string): void {
 		throw new Error("Herdr shell lock database must be a private regular file");
 }
 
-/** SQLite's own lock on a per-session database: free on commit or rollback, and released by the kernel on a crash. */
-async function withDatabaseLock<T>(session: string, task: () => Promise<T>): Promise<T> {
-	const key = createHash("sha256")
-		.update(JSON.stringify([herdrPrefix(), session]))
-		.digest("hex");
+/** SQLite's own lock on a keyed database: free on commit or rollback, and released by the kernel on a crash. */
+async function withDatabaseLockKey<T>(lockKey: string, task: () => Promise<T>, busyMs: number): Promise<T> {
+	const key = createHash("sha256").update(lockKey).digest("hex");
 	const dir = join(tmpdir(), `pi-herdr-lock-${key}`);
 	privateDirectory(dir);
 	const path = join(dir, "open.sqlite");
@@ -60,7 +58,7 @@ async function withDatabaseLock<T>(session: string, task: () => Promise<T>): Pro
 	try {
 		// Never block the event loop (the server serves pages on it): poll with async delays instead.
 		db.exec("PRAGMA busy_timeout = 0");
-		const until = Date.now() + BUSY_MS;
+		const until = Date.now() + busyMs;
 		for (;;) {
 			try {
 				db.exec("BEGIN IMMEDIATE");
@@ -90,12 +88,17 @@ async function withDatabaseLock<T>(session: string, task: () => Promise<T>): Pro
 
 /** Runs `task` holding the session's shell-open lock; waits at most ~15 s for another process to finish. */
 export function withShellOpenLock<T>(session: string, task: () => Promise<T>): Promise<T> {
-	return withDatabaseLock(session, task);
+	return withDatabaseLockKey(JSON.stringify([herdrPrefix(), session]), task, BUSY_MS);
 }
 
 /** Shared by workers and owner routes, including per-run Ctrl+C. */
 export function withTerminalWriteLock<T>(terminal: string, task: () => Promise<T>): Promise<T> {
-	return withDatabaseLock(`terminal/${terminal}`, task);
+	return withDatabaseLockKey(JSON.stringify([herdrPrefix(), `terminal/${terminal}`]), task, BUSY_MS);
+}
+
+/** One cross-process local-server start per Herdr binary, home and session; slow starts may take longer. */
+export function withHerdrServerStartLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+	return withDatabaseLockKey(`server-start:${key}`, task, 30_000);
 }
 
 /** Always acquire the process-local queue before the cross-process lock, including for a takeover. */

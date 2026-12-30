@@ -357,7 +357,7 @@ it("survives a disconnect during wait, keeps the result pending and collects aft
 	await setState({ failWait: true });
 	await assert.rejects(
 		invoke(RUN_TOOL, { shell: "build", command: `printf y >> ${counterFile}; printf after-disconnect`, timeout: 5 }),
-		/Herdr is not running.*does not start Herdr automatically/i,
+		/Herdr is not running.*Automatic local start/i,
 	);
 	const list = await invoke(LIST_TOOL, {});
 	const last = (val(list) as { shells: { lastRun?: { id: string } }[] }).shells[0]?.lastRun;

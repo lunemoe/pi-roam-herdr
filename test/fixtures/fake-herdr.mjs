@@ -12,18 +12,23 @@ const statePath = process.env.FAKE_HERDR_STATE;
 const state = statePath !== undefined && statePath !== "" ? JSON.parse(readFileSync(statePath, "utf8")) : {};
 const ok = () => process.stdout.write(`${JSON.stringify({ id: "cli:test", result: { type: "ok" } })}\n`);
 
-if (args[0] === "status" && args[1] === "--json") {
+if (args[0] === "server") {
+	state.serverRunning = true;
+	state.offline = false;
+	writeFileSync(statePath, JSON.stringify(state));
+	process.exit(0);
+} else if (args[0] === "status" && args[1] === "--json") {
 	const socket = process.env.FAKE_HERDR_SOCKET;
-	const server =
-		socket && !state.offline
-			? {
-					running: true,
-					compatible: process.env.FAKE_HERDR_COMPATIBLE !== "0",
-					protocol: Number(process.env.FAKE_HERDR_PROTOCOL ?? 22),
-					socket,
-					session: process.env.FAKE_HERDR_SERVER_SESSION || null,
-				}
-			: { running: false };
+	const running = !state.offline && (state.serverRunning === true || Boolean(socket));
+	const server = running
+		? {
+				running: true,
+				compatible: process.env.FAKE_HERDR_COMPATIBLE !== "0",
+				protocol: Number(process.env.FAKE_HERDR_PROTOCOL ?? 22),
+				socket: socket || "/tmp/fake-herdr.sock",
+				session: process.env.FAKE_HERDR_SERVER_SESSION || null,
+			}
+		: { running: false };
 	process.stdout.write(`${JSON.stringify({ server })}\n`);
 } else if (args[0] === "api" && args[1] === "snapshot" && (state.offline || state.failure)) {
 	const failure = state.offline

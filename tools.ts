@@ -39,6 +39,7 @@ import { discardRun } from "./discard.ts";
 import { paneForeground } from "./foreground.ts";
 import {
 	errorText,
+	HerdrError,
 	herdr,
 	herdrProblem,
 	herdrSnapshot,
@@ -48,7 +49,7 @@ import {
 	shellsOf,
 	TOKEN_SHELL,
 } from "./herdr-cli.ts";
-import { activeEnv, activeTarget, withHerdrTarget } from "./herdr-scope.ts";
+import { activeEnv, activeTarget, type HerdrTarget, withHerdrTarget } from "./herdr-scope.ts";
 import { freshPane } from "./identity.ts";
 import { jobProgress } from "./job-progress.ts";
 import { openShell } from "./open-shell.ts";
@@ -72,6 +73,7 @@ import {
 	shellStateDirectory,
 } from "./runner.ts";
 import { scopedSnapshot } from "./scope.ts";
+import { localServerStatus, readAutoStart, startLocalHerdrServer } from "./server-start.ts";
 import { serviceTool } from "./service-tool.ts";
 import { liveServicesOfTerminal } from "./services.ts";
 import { checkedShellName, deltaSince, runSummary, shellRow, stripAnsi, treeRows, treeText } from "./shell.ts";
@@ -260,6 +262,39 @@ async function foregroundOf(paneId: string): Promise<{ readonly busy: boolean; r
 	}
 }
 
+// One automatic local-server attempt per worker process and local target, before the first real tool call.
+const agentAutoStartAttempted = new Set<string>();
+
+/** Authorized local agents may start the local server once on first real use; never remote, never replay a call. */
+async function autoStartForLocalAgent(
+	target: HerdrTarget,
+	location: Location | undefined,
+	access: MachineAccessAnswer | undefined,
+	accessOf: MachineAccessOf | undefined,
+): Promise<void> {
+	if (accessOf === undefined || location === undefined || target.kind !== "local") return;
+	if (access !== true && access !== "local") return;
+	if (target.env.PI_HERDR_MACHINE?.trim()) return;
+	if (!(await readAutoStart(target.env))) return;
+	const key = JSON.stringify([
+		target.key,
+		target.env.HOME ?? homedir(),
+		target.env.PI_HERDR_SESSION ?? "",
+		target.env.HERDR_CONFIG_PATH ?? "",
+		target.env.PI_HERDR_CONFIG_DIR ?? "",
+	]);
+	if (agentAutoStartAttempted.has(key)) return;
+	agentAutoStartAttempted.add(key);
+	const status = await localServerStatus(target.env);
+	if (status.kind !== "not_running") return;
+	const outcome = await startLocalHerdrServer({ env: target.env, trigger: "auto" });
+	if (outcome.ok || outcome.code === "autostart_disabled") return;
+	throw new HerdrError(
+		outcome.code,
+		`herdr: could not start the local Herdr server (${outcome.code}): ${outcome.diagnostic}`,
+	);
+}
+
 /** One tool boundary that resolves and verifies the conversation's Herdr target before any Herdr call. */
 function withResolvedTarget(tool: CodeModeTool, locationOf: LocationOf, accessOf?: MachineAccessOf): CodeModeTool {
 	const execute = (tool as unknown as { execute?: (...args: unknown[]) => unknown }).execute;
@@ -281,7 +316,10 @@ function withResolvedTarget(tool: CodeModeTool, locationOf: LocationOf, accessOf
 			}
 		}
 		const target = await resolveHerdrTarget(location, access);
-		return withHerdrTarget(target, async () => execute.apply(tool, args));
+		return withHerdrTarget(target, async () => {
+			await autoStartForLocalAgent(target, location, access, accessOf);
+			return execute.apply(tool, args);
+		});
 	};
 	return { ...(tool as unknown as object), execute: scoped } as unknown as CodeModeTool;
 }

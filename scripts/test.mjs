@@ -36,6 +36,7 @@ try {
 				PI_HERDR_HISTORY: "",
 				PI_HERDR_SCOPE: "",
 				PI_HERDR_SESSION: "",
+				PI_HERDR_CONFIG_DIR: join(stage, "plugin-config"),
 				TMPDIR: stage,
 			},
 		},

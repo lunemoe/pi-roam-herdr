@@ -5,6 +5,12 @@ import { herdrPlugin } from "./plugin.ts";
 /** `GET`: the Herdr session snapshot (workspaces, tabs, panes, agents), read-only. */
 export const STATE_PATH = herdrPlugin.route("state");
 
+/** Owner-only POST: start the default local Herdr background server when confirmed not running. */
+export const SERVER_PATH = herdrPlugin.route("server");
+
+/** Owner-only GET/POST: the local Herdr automatic start setting. */
+export const AUTOSTART_PATH = herdrPlugin.route("autostart");
+
 /** Owner-only GET/POST: explicit Pi machine to saved, enabled Herdr SSH profile mappings. */
 export const REMOTE_PATH = herdrPlugin.route("remote");
 /** Owner-only POST issues a single-use URL for TUI snapshot refresh signals. */

@@ -62,6 +62,21 @@
 .actions button:hover {
 	background: color-mix(in srgb, var(--ink) 85%, var(--canvas));
 }
+.actions button:disabled {
+	opacity: 0.6;
+	cursor: default;
+}
+.startError {
+	display: block;
+	margin: 0;
+	font-size: 12px;
+	line-height: 1.5;
+	color: var(--danger);
+	overflow-wrap: anywhere;
+}
+.startError strong {
+	font-weight: 600;
+}
 .auto {
 	font-size: 12px;
 	color: var(--sub);

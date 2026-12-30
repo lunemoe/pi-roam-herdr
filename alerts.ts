@@ -14,6 +14,7 @@ type Snapshot = {
 	body?: { snapshot: HerdrSnapshot; local: boolean; core?: unknown; target?: HerdrPageTarget };
 	error: string;
 	problem?: ConnectionProblem;
+	local?: boolean;
 };
 const POLL_MS = 3000;
 const EVENT_POLL_MS = 10_000;
@@ -120,20 +121,30 @@ async function load() {
 			current.error !== error ||
 			current.problem?.kind !== problem?.kind ||
 			current.problem?.code !== problem?.code ||
+			current.local !== body.local ||
 			JSON.stringify(current.body) !== JSON.stringify(body)
 		)
-			publish({ body, error, ...(problem ? { problem } : {}) });
+			publish({ body, error, local: body.local, ...(problem ? { problem } : {}) });
 	} catch (error) {
 		if (request.signal.aborted) return;
 		events.stop();
 		const message = error instanceof Error ? error.message : String(error);
 		const problem = connectionProblem(error);
 		// A transport outage keeps the last view read-only. Loss of owner access clears it immediately.
-		if (current.error !== message || current.problem?.kind !== problem.kind || error instanceof AccessDenied)
+		const detail = error instanceof RequestError ? error.detail : undefined;
+		const local = typeof detail?.local === "boolean" ? detail.local : (current.local ?? current.body?.local);
+		if (
+			current.error !== message ||
+			current.problem?.kind !== problem.kind ||
+			current.problem?.code !== problem.code ||
+			current.local !== local ||
+			error instanceof AccessDenied
+		)
 			publish({
 				body: error instanceof AccessDenied ? undefined : current.body,
 				error: message,
 				problem,
+				...(error instanceof AccessDenied ? {} : local === undefined ? {} : { local }),
 			});
 		failing = true;
 		backoff = Math.min(15000, backoff * 2);

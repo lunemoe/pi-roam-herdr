@@ -22,10 +22,12 @@ export class AccessDenied extends Error {
 }
 export class RequestError extends Error {
 	readonly code?: string;
-	constructor(message: string, code?: string) {
+	readonly detail?: Record<string, unknown>;
+	constructor(message: string, code?: string, detail?: Record<string, unknown>) {
 		super(message);
 		this.name = "RequestError";
 		if (code !== undefined) this.code = code;
+		if (detail !== undefined) this.detail = detail;
 	}
 }
 const OFFLINE_CODES = new Set(["server_not_running", "timeout", "offline", "econnrefused", "econnreset", "epipe"]);
@@ -51,6 +53,12 @@ export function connectionProblem(error: unknown, code?: string): ConnectionProb
 					: undefined;
 	const offline = OFFLINE_CODES.has(raw ?? "") || OFFLINE_MESSAGE.test(message);
 	return { kind: offline ? "offline" : "error", message, ...(raw ? { code: raw } : {}) };
+}
+/** True only when Herdr explicitly reports no server running, never for timeouts, auth or permission failures. */
+export function serverNotRunning(problem: ConnectionProblem | undefined): boolean {
+	if (!problem || problem.kind !== "offline") return false;
+	if (problem.code === "server_not_running" || problem.code === "herdr_not_running") return true;
+	return /no herdr server is running\b/i.test(problem.message);
 }
 type ResponseBody = Record<string, unknown>;
 // Leave room for a snapshot (5 s) and a pane read (10 s). A stalled GET must not block all future polls.
@@ -79,7 +87,7 @@ async function requestJson(address: string, init: RequestInit): Promise<Response
 		const message = typeof body?.error === "string" ? body.error : "Unexpected response from Herdr";
 		const code =
 			typeof body?.errorCode === "string" ? body.errorCode : typeof body?.code === "string" ? body.code : undefined;
-		throw new RequestError(message, code);
+		throw new RequestError(message, code, body);
 	}
 	return body;
 }

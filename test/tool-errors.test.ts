@@ -58,14 +58,15 @@ it("classifies outages, timeouts and auth or permission failures but leaves ordi
 	assert.equal(mapHerdrToolError(promptPermission), promptPermission);
 });
 
-it("keeps a wrapped cause's outage and tells tools not to start Herdr", () => {
+it("keeps a wrapped cause's outage and explains the limited automatic start", () => {
 	const wrapped = new InputRejectedError("herdr: check failed before sending", {
 		cause: new HerdrError("server_not_running", SECRET_SOCKET),
 	});
 	const mapped = mapHerdrToolError(wrapped);
 	assert.ok(mapped instanceof Error);
 	assert.match(mapped.message, /Herdr is not running/);
-	assert.match(mapped.message, /does not start Herdr automatically/);
+	assert.match(mapped.message, /Automatic local start/);
+	assert.match(mapped.message, /open the Herdr panel or start it in a terminal/);
 	assert.match(mapped.message, /retry this call/);
 	assert.match(mapped.message, /server_not_running/);
 	assert.doesNotMatch(mapped.message, /private-user|herdr\.sock/);
@@ -170,8 +171,8 @@ it("maps an offline Herdr to the same actionable error across the agent tools", 
 		await assert.rejects(invoke(name, args), (error: unknown) => {
 			assert.ok(error instanceof Error, name);
 			assert.match(error.message, /Herdr is not running/, name);
-			assert.match(error.message, /does not start Herdr automatically/, name);
-			assert.match(error.message, /ask the user to start it/, name);
+			assert.match(error.message, /Automatic local start/, name);
+			assert.match(error.message, /open the Herdr panel or start it in a terminal/, name);
 			assert.match(error.message, /retry this call/, name);
 			assert.match(error.message, /server_not_running/, name);
 			assert.doesNotMatch(error.message, /private-user|herdr\.sock/, name);
