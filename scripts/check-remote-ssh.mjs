@@ -251,7 +251,11 @@ exec /bin/sh -c "$SSH_ORIGINAL_COMMAND"
 	assert.equal(await readFile(counterFile, "utf8"), "x");
 	const pendingDir = join(remoteRoot, String(started.runId));
 	assert.equal(existsSync(join(pendingDir, "output")), true, "a timed-out remote run keeps its output");
-	await waitFor(() => existsSync(join(pendingDir, "status")), 4000, "timed-out remote command to finish writing status");
+	await waitFor(
+		() => existsSync(join(pendingDir, "status")),
+		4000,
+		"timed-out remote command to finish writing status",
+	);
 	assert.equal(existsSync(join(pendingDir, "status")), true, "a timed-out remote run keeps its status");
 	const collected = await invoke(RUN_TOOL, { shell: "probe", collect: started.runId, timeout: 6 });
 	assert.equal(collected.exitCode, 0);

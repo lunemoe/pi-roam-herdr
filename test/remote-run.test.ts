@@ -594,4 +594,3 @@ it("refuses cleanup through a symlinked run directory and keeps the real files",
 	assert.equal(existsSync(join(`${runDir}.real`, "output")), true, "symlink cleanup must not delete the real output");
 	assert.equal(existsSync(join(`${runDir}.real`, "claim")), true);
 });
-

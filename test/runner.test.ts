@@ -64,6 +64,16 @@ async function shell(t: TestContext, options: { pty?: boolean; pane?: boolean } 
 	return { ...bash, pane };
 }
 
+const waitForStatus = async (root: string, id: string, timeoutMs = 4000) => {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		const raw = await readFile(join(root, id, "status"), "utf8").catch(() => "");
+		if (/^[0-9]{1,3}\n$/.test(raw)) return;
+		await delay(20);
+	}
+	throw new Error(`run ${id} did not confirm its exit status`);
+};
+
 it("keeps shell state and multiline syntax with real bash, quoted paths and a heredoc", async (t) => {
 	const { run, root } = await shell(t);
 	const result = await run(`cd /tmp
@@ -100,7 +110,7 @@ false`);
 it("limits output and counts skipped characters", async (t) => {
 	const { run } = await shell(t);
 	const result = await run("printf '%090000d' 1");
-	assert.equal(result.skipped, 26000);
+	assert.equal(result.skipped, 26000, JSON.stringify({ ...result, outputLength: result.output.length }));
 	assert.equal(result.output.length, 64000);
 	assert.ok(result.output.endsWith("1"));
 });
@@ -394,7 +404,7 @@ it("protects pending results even with history disabled and permits intentional 
 	const { pane, root, submit } = await shell(t, { pane: true });
 	assert.ok(pane);
 	const first = await runCommand(root, "echo sensitive; sleep 0.15", 10, submit, undefined, "1");
-	await delay(300);
+	await waitForStatus(root, first.runId);
 	await assert.rejects(runCommand(root, "echo next", 500, submit, undefined, "2"), /uncollected/);
 	assert.equal((await recentRuns(pane))[0]?.uncollected, true);
 	const result = await runCommand(root, undefined, 1000, submit, undefined, "2", first.runId);
@@ -441,7 +451,7 @@ it("discards only confirmed results, leaves previews and never follows a replace
 	const discard = (id = first.runId, conversation = "1") =>
 		discardPending(root, id, conversation, (commit) => commit());
 	await assert.rejects(discard(), /confirmed exit/);
-	await delay(600);
+	await waitForStatus(root, first.runId);
 	await assert.rejects(discard(first.runId, "2"), /another conversation/);
 	await assert.rejects(discard("run-old"), /matching/);
 	await assert.rejects(discard("../pending"), /Invalid/);
@@ -463,7 +473,7 @@ it("discards only confirmed results, leaves previews and never follows a replace
 	await assert.rejects(discard(), /matching/);
 	assert.equal((await runCommand(root, undefined, 2500, submit, undefined, "1", next.runId)).output, "second\n");
 	const legacy = await runCommand(root, "sleep 0.2; echo legacy", 0, submit);
-	await delay(300);
+	await waitForStatus(root, legacy.runId);
 	await assert.rejects(
 		discardPending(root, legacy.runId, "1", (commit) => commit()),
 		/another conversation/,
@@ -477,7 +487,7 @@ it("recovers a pending run in another process and serializes discard against col
 	const { root, submit, pane, run } = await shell(t, { pane: true });
 	assert.ok(pane);
 	const first = await runCommand(root, "sleep 0.1; echo once", 5, submit, undefined, "1");
-	await delay(300);
+	await waitForStatus(root, first.runId);
 	const child = spawn(
 		process.execPath,
 		[
@@ -582,4 +592,77 @@ it("bounds running output in rolling chunks and marks truncation while keeping t
 	assert.ok(archivedBytes <= 12000);
 	// Raw bytes: 400000 * 7 + "MID" + "END" = 2800006. The archived preview skips every omitted raw byte.
 	assert.equal(record.skipped, 2800006 - archivedBytes);
+});
+
+it("keeps background writers alive after the command returns and stops the draining sink after they close", async (t) => {
+	const { run, root } = await shell(t);
+	const gate = join(root, "release-background");
+	const marker = join(root, "background-survived");
+	const command = `(sleep 0.6; printf 'bg-late\\n'; printf survived > ${JSON.stringify(marker)}) & while [ ! -e ${JSON.stringify(gate)} ]; do sleep 0.02; done; echo main-done`;
+	const partial = await run(command, 150);
+	assert.equal(partial.timedOut, true);
+	const sinkPid = Number((await readFile(join(root, partial.runId, "sink.pid"), "utf8")).trim());
+	assert.ok(Number.isInteger(sinkPid) && sinkPid > 0);
+	await writeFile(gate, "");
+	const done = await run(undefined, 3000);
+	assert.equal(done.exitCode, 0);
+	assert.equal(done.timedOut, false);
+	assert.match(done.output, /main-done/);
+	await delay(900);
+	assert.equal(await readFile(marker, "utf8").catch(() => ""), "survived");
+	let alive = true;
+	for (let i = 0; i < 100; i += 1) {
+		try {
+			process.kill(sinkPid, 0);
+		} catch {
+			alive = false;
+			break;
+		}
+		await delay(30);
+	}
+	assert.equal(alive, false, "the draining sink exits once the background writer closes");
+});
+
+it("marks incomplete capture without hanging or misreporting the exit when the sink fails", async (t) => {
+	const { run, root } = await shell(t);
+	const chunks = `${JSON.stringify(root)}/run-*/chunks`;
+	const failed = await run(`for d in ${chunks}; do chmod 500 "$d"; done; printf boom; echo err >&2`, 3000);
+	assert.equal(failed.timedOut, false);
+	assert.equal(failed.exitCode, 0);
+	assert.equal(failed.truncated, true);
+	assert.equal(failed.output, "");
+	const recovered = await run("echo recovered");
+	assert.equal(recovered.output, "recovered\n", JSON.stringify(recovered));
+});
+
+it("falls back to direct output without hanging when the output sink cannot start", async (t) => {
+	const { run } = await shell(t);
+	const original = process.execPath;
+	Object.defineProperty(process, "execPath", { value: "/nonexistent/node", configurable: true, writable: true });
+	try {
+		const result = await run("printf fallback-ok", 6000);
+		assert.equal(result.timedOut, false);
+		assert.equal(result.exitCode, 0);
+		assert.equal(result.output, "fallback-ok");
+		assert.equal(result.truncated, undefined);
+	} finally {
+		Object.defineProperty(process, "execPath", { value: original, configurable: true, writable: true });
+	}
+});
+
+it("reads legacy direct-output pending runs without the new retention cap", async (t) => {
+	const { root, run } = await shell(t);
+	const id = "run-legacybig";
+	const dir = join(root, id);
+	await mkdir(dir);
+	await writeFile(join(dir, "command"), "legacy\n");
+	await writeFile(join(dir, "output"), "a".repeat(1_200_000));
+	await writeFile(join(dir, "status"), "0\n");
+	await writeFile(join(root, "pending"), id);
+	const result = await run(undefined, 2500);
+	assert.equal(result.exitCode, 0);
+	assert.equal(result.timedOut, false);
+	assert.equal(result.output.length, 64_000);
+	assert.equal(result.skipped, 1_136_000);
+	assert.equal("truncated" in result, false);
 });

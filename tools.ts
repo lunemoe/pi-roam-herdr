@@ -602,9 +602,10 @@ function runTool(session: string, completion?: Completion): HarnessTool {
 							? "Interrupted without an exit code"
 							: `Interrupted (exit code ${result.exitCode})`
 						: `Exit code ${result.exitCode}`;
-			const boundedNote = result.truncated
-				? `Output was truncated to its bounded retention tail; earlier output was omitted (skipped ${result.skipped} characters counted).\n`
-				: "";
+			const boundedNote =
+				"truncated" in result && result.truncated === true
+					? `Output capture was incomplete or truncated; output was omitted (skipped ${result.skipped} characters counted).\n`
+					: "";
 			return answer(
 				{ shell, ...result, ...(wake && result.timedOut ? { watching } : {}) },
 				`${wake && result.timedOut ? (watching ? "Completion wake scheduled. " : "Wake unavailable. ") : ""}${boundedNote}${head} in shell "${shell}" (${result.runId}).\n${result.output}`,

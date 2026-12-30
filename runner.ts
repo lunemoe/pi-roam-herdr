@@ -7,7 +7,6 @@ import {
 	type FileHandle,
 	link,
 	lstat,
-	mkdir,
 	mkdtemp,
 	open,
 	readdir,
@@ -62,7 +61,7 @@ function quote(path: string) {
  */
 const OUTPUT_SINK_SOURCE = `// Bounded output sink: reads a FIFO, keeps a byte/UTF-16 bounded tail in rolling chunk files,
 // and publishes an atomic manifest for readers while the command keeps running.
-import { closeSync, constants, existsSync, mkdirSync, openSync, read, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, openSync, read, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
@@ -92,9 +91,12 @@ let activeFd = null;
 let timer = null;
 let lastFlush = 0;
 let droppedFiles = [];
-let finished = false;
+let finalized = false;
+let draining = false;
 let fd = -1;
 let doneSeenAt = 0;
+let eofSeenAt = 0;
+let eofDone = 0;
 
 function writeManifest(final = false) {
 	if (timer) {
@@ -114,7 +116,7 @@ function writeManifest(final = false) {
 }
 
 function soon() {
-	if (timer || finished) return;
+	if (timer || finalized) return;
 	const now = Date.now();
 	if (now - lastFlush >= 25) {
 		try {
@@ -134,23 +136,43 @@ function soon() {
 	}, 25);
 }
 
-function fail(error) {
-	if (finished) return;
-	finished = true;
+function commandShellAlive() {
 	try {
-		manifest.error = String((error && error.message) || error);
-		if (activeFd !== null) {
+		const pid = readFileSync(join(dir, "started"), "utf8").trim();
+		if (!/^[1-9][0-9]*$/.test(pid)) return undefined;
+		try {
+			process.kill(Number(pid), 0);
+			return true;
+		} catch (error) {
+			return Boolean(error && error.code === "EPERM");
+		}
+	} catch {
+		return undefined;
+	}
+}
+
+function startDrain() {
+	if (draining || fd < 0) return;
+	draining = true;
+	setImmediate(pump);
+}
+
+function fail(error) {
+	if (finalized) return;
+	finalized = true;
+	manifest.error = String((error && error.message) || error);
+	if (activeFd !== null) {
+		try {
 			closeSync(activeFd);
-			activeFd = null;
-		}
-		if (fd >= 0) {
-			closeSync(fd);
-			fd = -1;
-		}
-		active = null;
+		} catch {}
+		activeFd = null;
+	}
+	active = null;
+	try {
 		writeManifest(true);
 	} catch {}
 	process.exitCode = 1;
+	startDrain();
 }
 
 function ensureActive() {
@@ -177,7 +199,7 @@ function dropOld() {
 }
 
 function append(text) {
-	if (!text || finished) return;
+	if (!text || finalized) return;
 	const buffer = Buffer.from(text, "utf8");
 	ensureActive();
 	writeSync(activeFd, buffer);
@@ -198,36 +220,36 @@ function append(text) {
 }
 
 function finish(error) {
-	if (finished) return;
+	if (finalized) return;
+	if (error) return fail(error);
 	try {
 		const tail = decoder.end();
 		if (tail) append(tail);
-	} catch {}
+	} catch (appendError) {
+		return fail(appendError);
+	}
+	finalized = true;
 	if (activeFd !== null) {
-		closeSync(activeFd);
+		try {
+			closeSync(activeFd);
+		} catch {}
 		activeFd = null;
 	}
-	if (fd >= 0) {
-		closeSync(fd);
-		fd = -1;
-	}
 	active = null;
-	if (error) fail(error);
-	else {
-		finished = true;
-		try {
-			writeManifest(true);
-		} catch (writeError) {
-			finished = false;
-			fail(writeError);
-		}
+	try {
+		writeManifest(true);
+	} catch (writeError) {
+		finalized = false;
+		return fail(writeError);
 	}
+	startDrain();
 }
 
 process.on("SIGINT", () => {});
 process.on("SIGHUP", () => {});
 process.on("SIGTSTP", () => {});
 process.on("SIGQUIT", () => {});
+process.on("SIGUSR2", () => finish(null));
 
 const decoder = new StringDecoder("utf8");
 const donePath = join(dir, "command.done");
@@ -243,13 +265,47 @@ try {
 	process.exit();
 }
 const buffer = Buffer.alloc(64 * 1024);
+function closeDrain() {
+	if (fd >= 0) {
+		try {
+			closeSync(fd);
+		} catch {}
+		fd = -1;
+	}
+}
+
 function pump() {
-	if (finished || fd < 0) return;
+	if (fd < 0) return;
+	if (draining) {
+		// A returned command may leave background children writing to the FIFO. Keep draining and discarding until
+		// every writer closes, so late writes never hit EPIPE or block the child after the result was collected.
+		read(fd, buffer, 0, buffer.length, null, (error, bytesRead) => {
+			if (fd < 0) return;
+			if (error) {
+				const code = error.code;
+				if (code === "EAGAIN" || code === "EWOULDBLOCK") {
+					setTimeout(pump, 50);
+					return;
+				}
+				closeDrain();
+				return;
+			}
+			if (bytesRead <= 0) {
+				closeDrain();
+				return;
+			}
+			setImmediate(pump);
+		});
+		return;
+	}
+	if (finalized) return;
 	read(fd, buffer, 0, buffer.length, null, (error, bytesRead) => {
-		if (finished || fd < 0) return;
+		if (finalized || fd < 0) return;
 		if (error) {
 			const code = error.code;
 			if (code === "EAGAIN" || code === "EWOULDBLOCK") {
+				eofSeenAt = 0;
+				eofDone = 0;
 				if (existsSync(donePath)) {
 					if (!doneSeenAt) doneSeenAt = Date.now();
 					if (Date.now() - doneSeenAt >= 300) return finish(null);
@@ -262,6 +318,8 @@ function pump() {
 		}
 		if (bytesRead > 0) {
 			doneSeenAt = 0;
+			eofSeenAt = 0;
+			eofDone = 0;
 			try {
 				append(decoder.write(buffer.subarray(0, bytesRead)));
 			} catch (appendError) {
@@ -271,7 +329,21 @@ function pump() {
 			setImmediate(pump);
 			return;
 		}
-		if (existsSync(startedPath)) return finish(null);
+		// A read that returned EOF just before a writer appeared can race with files written right after it. Read once
+		// more before trusting donePath so buffered output is never skipped.
+		if (existsSync(donePath)) {
+			if (eofDone >= 1) return finish(null);
+			eofDone += 1;
+			setImmediate(pump);
+			return;
+		}
+		eofDone = 0;
+		if (existsSync(startedPath)) {
+			const alive = commandShellAlive();
+			if (alive === false) return finish(null);
+			if (!eofSeenAt) eofSeenAt = Date.now();
+			if (Date.now() - eofSeenAt >= 5000) return finish(null);
+		} else eofSeenAt = 0;
 		setTimeout(pump, 10);
 	});
 }
@@ -296,7 +368,9 @@ function runBlock(dir: string) {
 	const sink = quote(join(dir, "sink.mjs"));
 	return [
 		`( ${node} ${sink} ${base} ${OUTPUT_RETENTION_BYTES} ${OUTPUT_SEGMENT_BYTES} </dev/null >${base}/sink.log 2>&1 & )`,
-		`{ command printf '%s\n' "$$" > ${base}/started; command pwd > ${base}/cwd; . ${base}/command; } > ${base}/pipe 2>&1`,
+		`__herdr_wait=0; while [ ! -f ${base}/sink.ready ] && [ "$__herdr_wait" -lt 40 ]; do sleep 0.05; __herdr_wait=$((__herdr_wait+1)); done`,
+		`if [ -f ${base}/sink.ready ]; then __herdr_out=${base}/pipe; else __herdr_out=${base}/output; command printf 'fallback\\n' > ${base}/sink-fallback; fi`,
+		`{ command printf '%s\n' "$$" > ${base}/started; command pwd > ${base}/cwd; . ${base}/command; } > "$__herdr_out" 2>&1`,
 		`__herdr_status=$?; command printf '%s\n' "$__herdr_status" > ${base}/status; command printf '1\n' > ${base}/command.done`,
 	].join("\n");
 }
@@ -373,6 +447,9 @@ function validSinkManifest(value: unknown): value is SinkManifest {
 }
 
 async function hasSink(dir: string) {
+	try {
+		if ((await stat(join(dir, "sink-fallback"))).isFile()) return false;
+	} catch {}
 	try {
 		return (await stat(join(dir, "sink.mjs"))).isFile();
 	} catch {
@@ -484,21 +561,23 @@ async function waitSinkReady(dir: string, timeoutMs = 500) {
 	if (exists) await delay(20);
 }
 
-/** Stop a sink that outlived its run (for example a detached background child still holds the FIFO). */
-async function stopSink(dir: string) {
+async function ownsSinkPid(dir: string): Promise<number | undefined> {
 	if (process.platform !== "linux") return;
 	const pid = (await optional(join(dir, "sink.pid"))).trim();
 	if (!/^[1-9]\d*$/.test(pid)) return;
-	const owns = async () => {
-		try {
-			return (await readFile(`/proc/${pid}/cmdline`)).toString("utf8").includes(join(dir, "sink.mjs"));
-		} catch {
-			return false;
-		}
-	};
-	if (!(await owns())) return;
 	try {
-		process.kill(Number(pid), "SIGTERM");
+		const cmdline = (await readFile(`/proc/${pid}/cmdline`)).toString("utf8");
+		if (cmdline.includes(join(dir, "sink.mjs"))) return Number(pid);
+	} catch {}
+}
+
+/** Stop a sink that is being abandoned or whose shell is closing; a completed sink is left draining its FIFO. */
+async function stopSink(dir: string) {
+	const pid = await ownsSinkPid(dir);
+	if (pid === undefined) return;
+	const owns = async () => (await ownsSinkPid(dir)) === pid;
+	try {
+		process.kill(pid, "SIGTERM");
 	} catch {
 		return;
 	}
@@ -507,8 +586,31 @@ async function stopSink(dir: string) {
 		if (!(await owns())) return;
 	}
 	try {
-		process.kill(Number(pid), "SIGKILL");
+		process.kill(pid, "SIGKILL");
 	} catch {}
+}
+
+/** Finalize the manifest before removing the run folder; a completed sink keeps draining late background writes. */
+async function settleSinkForRelease(dir: string) {
+	await closeReader(dir);
+	if (!(await hasSink(dir))) {
+		await stopSink(dir);
+		return;
+	}
+	let manifest = await readSinkManifest(dir).catch(() => undefined);
+	if (!manifest?.complete) {
+		const pid = await ownsSinkPid(dir);
+		if (pid !== undefined) {
+			try {
+				process.kill(pid, "SIGUSR2");
+			} catch {}
+		}
+		for (let i = 0; i < 30 && !manifest?.complete; i += 1) {
+			await delay(10);
+			manifest = await readSinkManifest(dir).catch(() => undefined);
+		}
+	}
+	if (!manifest?.complete) await stopSink(dir);
 }
 
 /** Stop any still-running output sinks under a shell's private state directory (used before deleting it). */
@@ -818,15 +920,17 @@ async function closeReader(dir: string) {
 	await reader.close().catch(() => {});
 }
 
-/** The worker keeps a nonblocking reader open only until the sink reports its own read descriptor is ready. */
+/** The worker keeps a nonblocking reader open only until the sink reports ready or falls back to direct output. */
 async function watchReader(dir: string, reader: FileHandle) {
 	for (let i = 0; i < 100; i += 1) {
 		if (readers.get(dir) !== reader) return;
-		if (
-			await stat(join(dir, "sink.ready"))
-				.then(() => true)
-				.catch(() => false)
-		) {
+		const ready = await stat(join(dir, "sink.ready"))
+			.then(() => true)
+			.catch(() => false);
+		const fallback = await stat(join(dir, "sink-fallback"))
+			.then(() => true)
+			.catch(() => false);
+		if (ready || fallback) {
 			if (readers.get(dir) === reader) {
 				readers.delete(dir);
 				await reader.close().catch(() => {});
@@ -839,8 +943,7 @@ async function watchReader(dir: string, reader: FileHandle) {
 
 async function release(root: string, dir: string) {
 	prefixes.delete(dir);
-	await closeReader(dir);
-	await stopSink(dir);
+	await settleSinkForRelease(dir);
 	await rm(join(root, "pending"), { force: true });
 	await rm(dir, { recursive: true, force: true });
 }
